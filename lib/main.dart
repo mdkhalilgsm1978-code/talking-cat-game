@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flame/game.dart';
-import 'package:flame/widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -548,7 +547,7 @@ class _HomePageState extends State<HomePage> {
       await _stopMusic();
       final path = '$_tmpDir/voice.wav';
       await _recorder.start(
-          RecordConfig(encoder: AudioEncoder.wav), path: path);
+          const RecordConfig(encoder: AudioEncoder.wav), path: path);
       setState(() => _recording = true);
       _recordTimer = Timer(const Duration(seconds: 8), () {
         if (_recording) _stopAndTalkBack();
