@@ -82,3 +82,6 @@ First release.
   bar and opens the Android installer.
 - All art drawn in code and all music/sound effects synthesized in
   code — no third-party assets (see [CREDITS.md](CREDITS.md)).
+
+## 1.1.1
+- Update-flow verification release.
