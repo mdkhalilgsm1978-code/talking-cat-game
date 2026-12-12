@@ -284,6 +284,250 @@ class Synth {
   static Future<File> click(String dir) =>
       _write(dir, 'click', _glide(700, 500, 0.06, volume: 0.35));
 
+  static List<double> _silence(double seconds) =>
+      List<double>.filled((seconds * sampleRate).round(), 0);
+
+  /// Mixes two sample lists together (the shorter one is padded with
+  /// silence) and scales the result to avoid clipping.
+  static List<double> _overlay(List<double> a, List<double> b,
+      {double scale = 0.85}) {
+    final count = math.max(a.length, b.length);
+    return List<double>.generate(count, (i) {
+      final va = i < a.length ? a[i] : 0.0;
+      final vb = i < b.length ? b[i] : 0.0;
+      return (va + vb) * scale;
+    });
+  }
+
+  /// A little inhale, then a big "achoo!" burst.
+  static Future<File> sneeze(String dir) {
+    final burst = _overlay(
+      _noise(0.24, 0.9, decay: 5, seed: 81),
+      _glide(1100, 420, 0.24, volume: 0.55),
+    );
+    return _write(dir, 'sneeze', [
+      ..._noise(0.2, 0.28, decay: 0.4, seed: 80),
+      ..._silence(0.06),
+      ...burst,
+      ..._glide(520, 340, 0.16, volume: 0.35),
+    ]);
+  }
+
+  /// A round, low tummy burp.
+  static Future<File> burp(String dir) => _write(
+        dir,
+        'burp',
+        _overlay(
+          _glide(175, 68, 0.38, volume: 0.75),
+          _noise(0.38, 0.4, decay: 2.2, seed: 82),
+        ),
+      );
+
+  /// Two quick upward hiccups.
+  static Future<File> hiccup(String dir) => _write(dir, 'hiccup', [
+        ..._glide(520, 1150, 0.08, volume: 0.6),
+        ..._silence(0.22),
+        ..._glide(470, 1020, 0.08, volume: 0.55),
+      ]);
+
+  /// Two sad descending wails.
+  static Future<File> cry(String dir) => _write(dir, 'cry', [
+        ..._glide(920, 560, 0.38, volume: 0.5),
+        ..._silence(0.14),
+        ..._glide(860, 470, 0.5, volume: 0.5),
+      ]);
+
+  /// A hiss over a low growl, twice.
+  static Future<File> angry(String dir) {
+    List<double> hissGrowl(double from, double to, int seed) => _overlay(
+          _glide(from, to, 0.55, volume: 0.6),
+          _noise(0.55, 0.42, decay: 1.1, seed: seed),
+        );
+    return _write(dir, 'angry', [
+      ...hissGrowl(210, 135, 83),
+      ..._silence(0.12),
+      ...hissGrowl(190, 120, 84),
+    ]);
+  }
+
+  /// A slow sleepy yawn: pitch rises, then falls away.
+  static Future<File> yawn(String dir) => _write(dir, 'yawn', [
+        ..._glide(300, 660, 0.55, volume: 0.45),
+        ..._glide(660, 270, 0.7, volume: 0.45),
+      ]);
+
+  /// Rubber-duck squeak: up, then back down.
+  static Future<File> squeak(String dir) => _write(dir, 'squeak', [
+        ..._glide(1250, 1950, 0.13, volume: 0.55),
+        ..._glide(1950, 1280, 0.16, volume: 0.55),
+      ]);
+
+  /// Blender motor: a rising whine with harmonics and rushing noise,
+  /// spinning up, running, then winding down.
+  static Future<File> blender(String dir) {
+    const seconds = 1.8;
+    final count = (seconds * sampleRate).round();
+    final samples = <double>[];
+    final rand = math.Random(85);
+    var phase = 0.0;
+    var smooth = 0.0;
+    for (var i = 0; i < count; i++) {
+      final t = i / count; // 0..1 through the sound
+      // Spin up over the first third, hold, wind down at the end.
+      final speed = t < 0.33
+          ? t / 0.33
+          : (t > 0.8 ? 1 - (t - 0.8) / 0.2 : 1.0);
+      final freq = 65 + 175 * speed;
+      phase += 2 * math.pi * freq / sampleRate;
+      smooth = smooth * 0.55 + (rand.nextDouble() * 2 - 1) * 0.45;
+      final motor = math.sin(phase) * 0.45 +
+          math.sin(phase * 2) * 0.28 +
+          math.sin(phase * 3) * 0.16 +
+          math.sin(phase * 5) * 0.08;
+      final env = math.min(1.0, i / (sampleRate * 0.05)) *
+          (0.35 + 0.65 * speed);
+      samples.add((motor + smooth * 0.35) * env * 0.62);
+    }
+    return _write(dir, 'blender', samples);
+  }
+
+  /// Garden drum pads: 0 kick, 1 snare, 2 hat, 3 tom. All synthesized.
+  static Future<File> drum(String dir, int pad) {
+    final p = pad.clamp(0, 3);
+
+    // Kick: deep pitch drop.
+    List<double> kick() {
+      final count = (0.4 * sampleRate).round();
+      var phase = 0.0;
+      return List<double>.generate(count, (i) {
+        final t = i / sampleRate;
+        final freq = 45 + 115 * math.exp(-22 * t);
+        phase += 2 * math.pi * freq / sampleRate;
+        return math.sin(phase) * math.exp(-9 * t) * 0.95;
+      });
+    }
+
+    // Snare: bright noise burst over a short body tone.
+    List<double> snare() {
+      final count = (0.28 * sampleRate).round();
+      final rand = math.Random(86);
+      var previous = 0.0;
+      return List<double>.generate(count, (i) {
+        final t = i / sampleRate;
+        final white = rand.nextDouble() * 2 - 1;
+        final bright = white - previous; // crude high-pass
+        previous = white;
+        final env = math.exp(-16 * t);
+        return (bright * 0.5 + math.sin(2 * math.pi * 190 * t) * 0.4) *
+            env *
+            0.8;
+      });
+    }
+
+    // Hat: very short, very bright tick.
+    List<double> hat() {
+      final count = (0.09 * sampleRate).round();
+      final rand = math.Random(87);
+      var previous = 0.0;
+      return List<double>.generate(count, (i) {
+        final t = i / sampleRate;
+        final white = rand.nextDouble() * 2 - 1;
+        final bright = white - previous;
+        previous = white;
+        return bright * math.exp(-55 * t) * 0.55;
+      });
+    }
+
+    // Tom: pitched drum, gliding down.
+    List<double> tom() => _overlay(
+          _glide(205, 95, 0.42, volume: 0.8),
+          _noise(0.1, 0.3, decay: 8, seed: 88),
+        );
+
+    final samples = switch (p) {
+      1 => snare(),
+      2 => hat(),
+      3 => tom(),
+      _ => kick(),
+    };
+    return _write(dir, 'drum$p', samples);
+  }
+
+  /// A springy upward jump.
+  static Future<File> jump(String dir) =>
+      _write(dir, 'jump', _glide(340, 980, 0.24, volume: 0.6));
+
+  /// Level-up fanfare: a bright rising arpeggio with a held finish.
+  static Future<File> levelUp(String dir) => _write(
+        dir,
+        'levelup',
+        _melody([
+          [72, 0.5],
+          [76, 0.5],
+          [79, 0.5],
+          [84, 1],
+          [79, 0.5],
+          [84, 0.5],
+          [88, 1.5],
+        ], 168, volume: 0.5),
+      );
+
+  /// A bigger, longer splash than [splash], with a second wave.
+  static Future<File> splashBig(String dir) => _write(dir, 'splashbig', [
+        ..._overlay(
+          _noise(1.5, 0.85, decay: 1.2, seed: 89),
+          _glide(700, 240, 0.5, volume: 0.3),
+        ),
+        ..._noise(0.9, 0.5, decay: 1.8, seed: 90),
+      ]);
+
+  /// A funny, tasteful little toot: a low buzz with a flutter.
+  static Future<File> fart(String dir) {
+    const seconds = 0.5;
+    final count = (seconds * sampleRate).round();
+    final samples = <double>[];
+    var phase = 0.0;
+    for (var i = 0; i < count; i++) {
+      final t = i / sampleRate;
+      final freq = 95 - 42 * (i / count);
+      phase += 2 * math.pi * freq / sampleRate;
+      final flutter = 0.65 + 0.35 * math.sin(2 * math.pi * 26 * t);
+      final env = math.min(1.0, i / (sampleRate * 0.02)) *
+          math.exp(-2.4 * i / count);
+      final buzz = math.sin(phase) * 0.7 +
+          math.sin(phase * 2) * 0.3 +
+          math.sin(phase * 3) * 0.15;
+      samples.add(buzz * flutter * env * 0.62);
+    }
+    return _write(dir, 'fart', samples);
+  }
+
+  /// Two soft kiss smacks.
+  static Future<File> kiss(String dir) => _write(dir, 'kiss', [
+        ..._glide(720, 1500, 0.07, volume: 0.5),
+        ..._silence(0.16),
+        ..._glide(800, 1650, 0.07, volume: 0.5),
+      ]);
+
+  /// A cartoon spring boing: pitch wobbles with a decaying bounce.
+  static Future<File> boing(String dir) {
+    const seconds = 0.75;
+    final count = (seconds * sampleRate).round();
+    final samples = <double>[];
+    var phase = 0.0;
+    for (var i = 0; i < count; i++) {
+      final t = i / sampleRate;
+      final freq =
+          190 + 520 * math.exp(-4.5 * t) * math.cos(2 * math.pi * 9 * t).abs();
+      phase += 2 * math.pi * freq / sampleRate;
+      final env = math.min(1.0, i / (sampleRate * 0.01)) *
+          math.exp(-3.2 * t);
+      samples.add(
+          (math.sin(phase) * 0.8 + math.sin(phase * 2) * 0.2) * env * 0.62);
+    }
+    return _write(dir, 'boing', samples);
+  }
+
   /// Gentle looping background music (original soft arpeggio).
   static Future<File> backgroundMusic(String dir) {
     final notes = <List<num>>[];
