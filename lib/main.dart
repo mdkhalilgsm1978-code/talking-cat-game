@@ -17,7 +17,7 @@ import 'cat.dart';
 import 'synth.dart';
 
 /// Keep in sync with the GitHub release tag (workflow builds with the tag).
-const String appVersion = '1.0.0';
+const String appVersion = '1.0.1';
 const String updateApiUrl =
     'https://api.github.com/repos/mdkhalilgsm1978-code/talking-cat-game/releases/latest';
 
