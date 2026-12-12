@@ -4,6 +4,42 @@ All notable changes to Talking Cat are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — Realistic rebuild
+
+A full quality rebuild of Mimi and the game around her, done part by part.
+
+### Changed
+- **Realistic cat** — Mimi redrawn with layered fur texture, tabby
+  striping, realistic eyes with limbal ring and highlights, pink nose
+  with nostrils, long whiskers, fluffy striped tail, soft shadows and
+  rim light. Pip the sidekick polished to match.
+- **Animation** — smoothed pose channels (no snapping), lip-sync
+  envelope, eyes follow your finger, idle look-around, ear twitches,
+  walk/jump/wave/laugh/cry/angry/sleepy/yawn/sneeze/burp/hiccup/dizzy
+  with eased envelopes.
+- **Rooms** — illustrated room scenes: perspective plank floors,
+  windows with daylight, furniture, garden and decoration variants.
+- **Voice** — permission explanation, voice-activity auto-stop,
+  silence ignored, pulsing mic with live level meter, "Listening..."
+  bubble, music pauses so Mimi never records the game itself, replay
+  in a high-pitched voice with lip sync. Recordings never leave the
+  phone.
+- **Reactions** — 34 variants with no immediate repeats, plus combos:
+  3 fast head pets trigger a super-purr hearts burst; belly + tail in
+  quick succession makes Mimi dizzy-giggle. Styled speech bubble with
+  tail pointer.
+- **Sound** — richer synthesized audio: formant meow, fluttering
+  purr, descending laugh chirps, sharper sneeze, balloon pop, coin
+  ding, wet chew, rattly snore, droplet splash, distinct drum pads.
+- **Mini-games** — painted sprites: glossy fish with fins and
+  stripes, balloons with strings, striped spinning ball with ground
+  shadow, memory cards with paw-print backs and drawn faces, endless
+  jump with parallax hills/clouds and a cactus obstacle.
+- **Shop & HUD** — gradient cards with price pills, equipped check
+  badge, level-lock badge, category tabs; glossy need-coloured
+  bottom buttons with press animation, animated need bars, gold coins
+  pill and XP level ring.
+
 ## [1.1.0] — Unreleased
 
 A big content update: a new look, a new friend, and much more to do.

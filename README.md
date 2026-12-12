@@ -5,8 +5,10 @@ an original orange kitten drawn entirely in code — talk to her and she
 repeats your words in a funny high-pitched cat voice! Her little purple
 sidekick **Pip** joins in the fun from v1.1.0.
 
-Current version: **1.1.0** — see [CHANGELOG.md](CHANGELOG.md) for what
-changed in each release.
+Current version: **1.2.0** — the realistic rebuild: fur-textured cat,
+smoothed animation, illustrated rooms, voice level meter, combo
+reactions, richer synthesized sound and painted mini-game sprites.
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Features
 
@@ -125,8 +127,8 @@ files exist.
 Push a version tag (or run the workflow manually with a version):
 
 ```bash
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 GitHub Actions builds a signed APK (`versionName` from the tag,
