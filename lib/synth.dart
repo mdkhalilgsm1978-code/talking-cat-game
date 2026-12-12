@@ -201,26 +201,68 @@ class Synth {
   }
 
   // ---------------------------------------------------------------- effects
-  static Future<File> meow(String dir) => _write(dir, 'meow',
-      [..._glide(620, 980, 0.18), ..._glide(980, 520, 0.32)]);
+  static Future<File> meow(String dir) {
+    const seconds = 0.62;
+    final count = (seconds * sampleRate).round();
+    final samples = <double>[];
+    var phase = 0.0;
+    for (var i = 0; i < count; i++) {
+      final p = i / count;
+      // Pitch: rises to a peak, then falls (me-OW).
+      final freq = p < 0.35
+          ? 560 + 460 * (p / 0.35)
+          : 1020 - 520 * ((p - 0.35) / 0.65);
+      phase += 2 * math.pi * freq / sampleRate;
+      // Formants sweep down as the vowel opens then closes.
+      final f1 = 950 - 420 * p;
+      final f2 = 2300 - 900 * p;
+      var v = 0.0;
+      for (var h = 1; h <= 7; h++) {
+        final hf = freq * h;
+        final g1 = math.exp(-math.pow((hf - f1) / 420, 2).toDouble());
+        final g2 = math.exp(-math.pow((hf - f2) / 650, 2).toDouble());
+        v += math.sin(phase * h) * (0.16 + 0.75 * g1 + 0.45 * g2) / h;
+      }
+      final env = math.pow(math.sin(math.pi * p), 0.7).toDouble();
+      samples.add(v * env * 0.62);
+    }
+    return _write(dir, 'meow', samples);
+  }
 
   static Future<File> purr(String dir) {
-    final count = (1.6 * sampleRate).round();
+    // Low rumble: ~52 Hz fundamental + harmonics, amplitude-modulated
+    // at ~25 Hz (the purr flutter) with a slow breathing swell.
+    final count = (1.9 * sampleRate).round();
     final samples = <double>[];
+    var smooth = 0.0;
+    final rand = math.Random(31);
     for (var i = 0; i < count; i++) {
       final t = i / sampleRate;
-      final am = 0.55 + 0.45 * math.sin(2 * math.pi * 24 * t);
-      final env = math.sin(math.pi * i / count);
-      samples.add(math.sin(2 * math.pi * 58 * t) * am * env * 0.7);
+      final flutter = 0.5 + 0.5 * math.sin(2 * math.pi * 25 * t);
+      final am = 0.25 + 0.75 * flutter * flutter;
+      final breath = 0.75 + 0.25 * math.sin(2 * math.pi * 0.55 * t);
+      smooth = smooth * 0.86 + (rand.nextDouble() * 2 - 1) * 0.14;
+      final tone = math.sin(2 * math.pi * 52 * t) * 0.62 +
+          math.sin(2 * math.pi * 104 * t) * 0.3 +
+          math.sin(2 * math.pi * 156 * t) * 0.14 +
+          smooth * 0.35;
+      final env = math.pow(math.sin(math.pi * i / count), 0.6).toDouble();
+      samples.add(tone * am * breath * env * 0.78);
     }
     return _write(dir, 'purr', samples);
   }
 
   static Future<File> laugh(String dir) {
+    // Descending "ha-ha-ha" chirps, each shorter and lower, with a
+    // breathy noise edge.
     final samples = <double>[];
-    for (var i = 0; i < 5; i++) {
-      samples.addAll(_glide(900 - i * 70, 620 - i * 60, 0.11, volume: 0.5));
-      samples.addAll(List<double>.filled((0.05 * sampleRate).round(), 0));
+    for (var i = 0; i < 6; i++) {
+      final chirp = _overlay(
+        _glide(980 - i * 75, 600 - i * 55, 0.115, volume: 0.52),
+        _noise(0.115, 0.16, decay: 6, seed: 95 + i),
+      );
+      samples.addAll(chirp);
+      samples.addAll(_silence(0.045 + i * 0.008));
     }
     return _write(dir, 'laugh', samples);
   }
@@ -228,8 +270,14 @@ class Synth {
   static Future<File> surprised(String dir) =>
       _write(dir, 'surprised', _glide(500, 1400, 0.22, volume: 0.6));
 
-  static Future<File> pop(String dir) =>
-      _write(dir, 'pop', _glide(300, 900, 0.09, volume: 0.65));
+  static Future<File> pop(String dir) => _write(
+        dir,
+        'pop',
+        _overlay(
+          _noise(0.05, 0.85, decay: 26, seed: 101),
+          _glide(420, 130, 0.13, volume: 0.6),
+        ),
+      );
 
   static Future<File> chime(String dir) => _write(
       dir,
@@ -240,34 +288,80 @@ class Synth {
         [91, 1],
       ], 160, volume: 0.45, harmony: false));
 
-  static Future<File> coin(String dir) => _write(
-      dir,
-      'coin',
-      _melody([
-        [95, 0.4],
-        [100, 0.8],
-      ], 200, volume: 0.4, harmony: false));
+  static Future<File> coin(String dir) {
+    List<double> ding(double freq, double seconds, double vol) {
+      final count = (seconds * sampleRate).round();
+      return List<double>.generate(count, (i) {
+        final t = i / sampleRate;
+        final env = math.exp(-7 * t / seconds);
+        return (math.sin(2 * math.pi * freq * t) * 0.7 +
+                math.sin(2 * math.pi * freq * 2.76 * t) * 0.22 +
+                math.sin(2 * math.pi * freq * 5.4 * t) * 0.08) *
+            env *
+            vol;
+      });
+    }
+
+    return _write(dir, 'coin', [
+      ...ding(1318, 0.14, 0.5),
+      ...ding(1760, 0.42, 0.55),
+    ]);
+  }
 
   static Future<File> chew(String dir) {
     final samples = <double>[];
     for (var i = 0; i < 4; i++) {
-      samples.addAll(_noise(0.12, 0.5, decay: 9, seed: 20 + i));
-      samples.addAll(List<double>.filled((0.16 * sampleRate).round(), 0));
+      samples.addAll(_overlay(
+        _noise(0.13, 0.62, decay: 11, seed: 20 + i),
+        _glide(240 - i * 18, 105, 0.13, volume: 0.34),
+      ));
+      samples.addAll(_silence(0.15));
     }
     return _write(dir, 'chew', samples);
   }
 
   static Future<File> snore(String dir) {
+    List<double> breath(int seed, bool inhale) {
+      const seconds = 0.75;
+      final count = (seconds * sampleRate).round();
+      final rand = math.Random(seed);
+      var smooth = 0.0;
+      return List<double>.generate(count, (i) {
+        final t = i / sampleRate;
+        smooth = smooth * 0.8 + (rand.nextDouble() * 2 - 1) * 0.2;
+        final rattle = inhale
+            ? 0.55 + 0.45 * math.sin(2 * math.pi * 19 * t)
+            : 1.0;
+        final env = math.sin(math.pi * i / count);
+        final tone =
+            math.sin(2 * math.pi * (inhale ? 74 : 62) * t) * 0.3;
+        return (smooth * 0.85 + tone) * rattle * env * 0.55;
+      });
+    }
+
     final samples = <double>[];
     for (var i = 0; i < 3; i++) {
-      samples.addAll(_noise(0.55, 0.4, decay: 1.2, seed: 40 + i));
-      samples.addAll(List<double>.filled((0.7 * sampleRate).round(), 0));
+      samples.addAll(breath(40 + i, true));
+      samples.addAll(_silence(0.25));
+      samples.addAll(breath(50 + i, false));
+      samples.addAll(_silence(0.55));
     }
     return _write(dir, 'snore', samples);
   }
 
-  static Future<File> splash(String dir) =>
-      _write(dir, 'splash', _noise(1.4, 0.55, decay: 1.6, seed: 55));
+  static Future<File> splash(String dir) {
+    var mix = _noise(1.4, 0.55, decay: 1.6, seed: 55);
+    // Random droplet "plinks" scattered through the rush.
+    final rand = math.Random(56);
+    for (var d = 0; d < 9; d++) {
+      final at = (rand.nextDouble() * 0.85 * sampleRate).round();
+      final drop = _glide(900 + rand.nextDouble() * 700, 420, 0.09,
+          volume: 0.22);
+      final padded = [..._silence(at / sampleRate), ...drop];
+      mix = _overlay(mix, padded, scale: 0.92);
+    }
+    return _write(dir, 'splash', mix);
+  }
 
   static Future<File> flush(String dir) =>
       _write(dir, 'flush', _noise(1.8, 0.6, decay: 1.1, seed: 66));
@@ -302,7 +396,7 @@ class Synth {
   /// A little inhale, then a big "achoo!" burst.
   static Future<File> sneeze(String dir) {
     final burst = _overlay(
-      _noise(0.24, 0.9, decay: 5, seed: 81),
+      _noise(0.24, 1.0, decay: 7, seed: 81),
       _glide(1100, 420, 0.24, volume: 0.55),
     );
     return _write(dir, 'sneeze', [

@@ -16,7 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'cat.dart';
 import 'synth.dart';
 
-const String appVersion = '1.1.1';
+const String appVersion = '1.2.0';
 const String updateApiUrl =
     'https://api.github.com/repos/mdkhalilgsm1978-code/talking-cat-game/releases/latest';
 
@@ -303,6 +303,8 @@ const Map<String, Map<String, String>> strings = {
     'taskFeed': 'Feed Mimi 3 times', 'taskPlay': 'Play 1 mini game',
     'taskPet': 'Pet Mimi 5 times', 'claimTask': 'Claim',
     'sourFace': 'So sour!!', 'spicyFace': 'Hot hot hot!!',
+    'superPurr': 'SUPER PURR! I love you SO much!', 'combo': 'Combo! Belly + tail = dizzy giggles!',
+    'tapStop': 'Tap stop when done', 'all': 'All',
     'yummy': 'Yummy yummy!', 'sweetFace': 'So sweet!',
   },
   'bn': {
@@ -348,6 +350,8 @@ const Map<String, Map<String, String>> strings = {
     'taskFeed': 'মিমিকে ৩ বার খাওয়াও', 'taskPlay': '১টা খেলা খেলো',
     'taskPet': 'মিমিকে ৫ বার আদর করো', 'claimTask': 'নাও',
     'sourFace': 'খুব টক!!', 'spicyFace': 'ঝাল ঝাল ঝাল!!',
+    'superPurr': 'সুপার ঘড়ঘড়! তোমাকে অনেক ভালোবাসি!', 'combo': 'কম্বো! পেট + লেজ = মাথা ঘোরা হাসি!',
+    'tapStop': 'শেষ হলে থামাও ট্যাপ করো', 'all': 'সব',
     'yummy': 'মজা মজা!', 'sweetFace': 'খুব মিষ্টি!',
   },
 };
@@ -356,6 +360,24 @@ const List<String> songNamesEn = ['Sunny Morning', 'Fishy Wish', 'Moonlight Nap'
 const List<String> songNamesBn = ['রোদেলা সকাল', 'মাছের ইচ্ছা', 'চাঁদের ঘুম', 'লাফানো থাবা', 'রংধনু মিছিল'];
 const List<String> danceNamesEn = ['Bounce', 'Spin Party', 'Side Shuffle', 'Jump Star', 'Wiggle', 'Tail Twist'];
 const List<String> danceNamesBn = ['লাফ', 'ঘূর্ণি পার্টি', 'পাশে দোলা', 'তারকা লাফ', 'দোলদোল', 'লেজ মোচড়'];
+
+
+// ---- animation easing helpers (Part 2) ----
+double _clamp01(double v) => v.clamp(0.0, 1.0);
+double _easeInOut(double v) {
+  final x = _clamp01(v);
+  return x < 0.5 ? 2 * x * x : 1 - math.pow(-2 * x + 2, 2) / 2;
+}
+double _easeOut(double v) => 1 - math.pow(1 - _clamp01(v), 3).toDouble();
+/// Smooth 0->1->0 envelope between [a] and [b] of progress [p].
+double _env(double p, double a, double b) {
+  if (p <= a || p >= b) return 0;
+  final m = (a + b) / 2;
+  return p < m ? _easeInOut((p - a) / (m - a)) : _easeInOut((b - p) / (b - m));
+}
+/// Eased value within phase [a,b] of progress [p].
+double _phase(double p, double a, double b) => _easeInOut((p - a) / (b - a));
+double _lerpD(double a, double b, double f) => a + (b - a) * f;
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -390,6 +412,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   double _catX = 0; // walk offset -1..1
   double _walkDir = 1;
   double _pipHop = 0;
+  // Part 2 animation state
+  double _actionTotal = 1;
+  double _lip = 0, _lipTarget = 0, _lipAt = 0;
+  double _pointerAt = -10, _idleLookX = 0, _idleLookY = 0, _lookAt = 3;
+  double _idleFor = 0;
+  // smoothed pose channels (lerped every build => no snapping)
+  double _sEye = 1, _sMouth = 0, _sBob = 0, _sTilt = 0, _sSquash = 1;
+  double _sPaw = 0, _sLeftPaw = 0, _sRoll = 0, _sTail = 0, _sEar = 0;
+  double _sLookX = 0, _sLookY = 0;
   final List<Particle> _particles = [];
 
   // audio / voice
@@ -401,6 +432,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   StreamSubscription<Amplitude>? _ampSub;
   DateTime? _recStart, _lastLoud;
   bool _heardVoice = false;
+  double _ampLevel = 0; // 0..1 live mic level for the meter
+  int _petStreak = 0;
+  double _lastPetAt = -10;
+  String _lastZone = '';
+  double _lastZoneAt = -10;
+  int _shopTab = 0;
 
   // blender
   final List<Food> _blendPick = [];
@@ -629,6 +666,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _setAction(CatAction action, double seconds) {
     _action = action;
     _actionLeft = seconds;
+    _actionTotal = seconds <= 0 ? 1 : seconds;
+    _idleFor = 0;
   }
 
   void _tick(double dt) {
@@ -675,6 +714,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _catX = (_catX + _walkDir * dt * 0.35).clamp(-1.0, 1.0);
     }
     _pipHop = math.max(0, _pipHop - dt * 2);
+    // Lip-sync envelope: pseudo-random syllable targets, smoothed.
+    _lipAt -= dt;
+    if (_lipAt <= 0) {
+      _lipAt = 0.07 + _rand.nextDouble() * 0.09;
+      _lipTarget = _rand.nextDouble() < 0.22
+          ? 0.05
+          : 0.35 + _rand.nextDouble() * 0.65;
+    }
+    _lip = _lerpD(_lip, _lipTarget, 1 - math.exp(-dt * 22));
+    // Idle life: look around when finger has been away a while.
+    _lookAt -= dt;
+    if (_lookAt <= 0) {
+      _lookAt = 1.8 + _rand.nextDouble() * 2.4;
+      _idleLookX = (_rand.nextDouble() - 0.5) * 1.4;
+      _idleLookY = (_rand.nextDouble() - 0.5) * 0.7;
+    }
+    // Occasional stretch/yawn or wave when idle for a while.
+    if (_action == CatAction.idle && _game == 0) {
+      _idleFor += dt;
+      if (_idleFor > 14 && _rand.nextDouble() < dt * 0.25) {
+        _idleFor = 0;
+        if (_rand.nextBool()) {
+          _setAction(CatAction.yawning, 1.8);
+          _playSound('yawn');
+        } else {
+          _setAction(CatAction.waving, 1.6);
+          _pipHop = 1;
+        }
+      }
+    } else {
+      _idleFor = 0;
+    }
     for (final p in _particles) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
@@ -711,33 +782,101 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _save();
   }
 
+  /// Pick a reaction from [idxs] that is not the one just played.
+  void _reactFrom(List<int> idxs) {
+    var pool = idxs.where((i) => i != _lastReaction).toList();
+    if (pool.isEmpty) pool = idxs;
+    final i = pool[_rand.nextInt(pool.length)];
+    _lastReaction = i;
+    _react(reactions[i]);
+  }
+
   void _onCatTap(Offset local, Size size) {
     if (_action == CatAction.sleeping || _game != 0) return;
     final fx = local.dx / size.width;
     final fy = local.dy / size.height;
     _petTask();
+    final String zone;
     if (fy < 0.30 && fx > 0.38 && fx < 0.62) {
-      // nose zone (center of face)
-      _react(reactions[_rand.nextBool() ? 4 : 30]);
+      zone = 'nose';
     } else if (fy < 0.38) {
-      _react(reactions[_rand.nextBool() ? 0 : 21]); // head stroke purr
+      zone = 'head';
     } else if (fx > 0.78 && fy > 0.45 && fy < 0.85) {
-      _react(reactions[_rand.nextBool() ? 6 : 27]); // tail pull angry
+      zone = 'tail';
     } else if (fy > 0.88) {
-      _react(reactions[_rand.nextBool() ? 10 : 11]); // foot comic jump
+      zone = 'foot';
     } else if (fx < 0.22 && fy > 0.5) {
-      _react(reactions[_rand.nextBool() ? 8 : 29]); // paw high five
+      zone = 'paw';
     } else if (fy > 0.55 && fy < 0.85) {
-      _react(reactions[_rand.nextBool() ? 2 : 3]); // belly tickle laugh
+      zone = 'belly';
     } else {
-      _react();
+      zone = 'body';
+    }
+    final prevZone = _lastZone;
+    final prevAt = _lastZoneAt;
+    _lastZone = zone;
+    _lastZoneAt = _t;
+    // Combo: belly tickle + tail pull in quick succession.
+    if (((zone == 'tail' && prevZone == 'belly') ||
+            (zone == 'belly' && prevZone == 'tail')) &&
+        _t - prevAt < 2.2) {
+      _setAction(CatAction.dizzy, 2.6);
+      _say(t('combo'), 2.6);
+      _burst('💖', 10);
+      _burst('⭐', 8);
+      _playSound('laugh');
+      _pipHop = 1;
+      _happy = math.min(100, _happy + 5);
+      _addXp(4);
+      return;
+    }
+    // Combo: 3 fast head pets = super purr hearts burst.
+    if (zone == 'head') {
+      _petStreak = (_t - _lastPetAt < 1.6) ? _petStreak + 1 : 1;
+      _lastPetAt = _t;
+      if (_petStreak >= 3) {
+        _petStreak = 0;
+        _setAction(CatAction.purring, 3.0);
+        _say(t('superPurr'), 3.0);
+        _burst('💖', 22);
+        _burst('✨', 10);
+        _playSound('purr');
+        _pipHop = 1;
+        _happy = math.min(100, _happy + 6);
+        _addXp(4);
+        return;
+      }
+    } else {
+      _petStreak = 0;
+    }
+    switch (zone) {
+      case 'nose':
+        _reactFrom([4, 30, 5]);
+        break;
+      case 'head':
+        _reactFrom([0, 21, 1, 28]);
+        break;
+      case 'tail':
+        _reactFrom([6, 27, 7]);
+        break;
+      case 'foot':
+        _reactFrom([10, 11, 22]);
+        break;
+      case 'paw':
+        _reactFrom([8, 29, 9]);
+        break;
+      case 'belly':
+        _reactFrom([2, 3, 20]);
+        break;
+      default:
+        _react();
     }
   }
 
   void _onSwipe(double velocity) {
     if (_action == CatAction.sleeping || _game != 0) return;
     if (velocity.abs() > 900) {
-      _react(reactions[_rand.nextBool() ? 12 : 26]); // dizzy spin
+      _reactFrom([12, 26, 13]); // dizzy spin
     }
   }
 
@@ -773,7 +912,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         return;
       }
-      // Small delay so we never record the game's own playback tail.
+      // Never record the game's own sound: stop effects, pause music,
+      // then wait for the playback tail to die away.
+      try {
+        await _player.stop();
+        await _musicPlayer.pause();
+      } catch (_) {}
       await Future<void>.delayed(const Duration(milliseconds: 350));
       final path = '$_tmpDir/voice.wav';
       await _recorder.start(const RecordConfig(encoder: AudioEncoder.wav), path: path);
@@ -781,11 +925,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _heardVoice = false;
       _recStart = DateTime.now();
       _lastLoud = DateTime.now();
+      _ampLevel = 0;
       _say(t('listening'), 8);
       _ampSub = _recorder
-          .onAmplitudeChanged(const Duration(milliseconds: 120))
+          .onAmplitudeChanged(const Duration(milliseconds: 90))
           .listen((amp) {
         // Amplitude in dBFS (negative). Voice is roughly > -38 dB.
+        final level = ((amp.current + 52) / 40).clamp(0.0, 1.0);
+        _ampLevel = _ampLevel * 0.55 + level * 0.45;
         if (amp.current > -38) {
           _heardVoice = true;
           _lastLoud = DateTime.now();
@@ -798,6 +945,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _stopRecording({required bool play}) async {
     if (!_recording) return;
     _recording = false;
+    _ampLevel = 0;
     await _ampSub?.cancel();
     _ampSub = null;
     String? path;
@@ -812,6 +960,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_heardVoice || dur < 450) {
       _say('Meow?', 1.4);
       _playSound('meow');
+      if (_music) _musicPlayer.play();
       try {
         await File(path).delete();
       } catch (_) {}
@@ -830,6 +979,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           (s) => s.processingState == ProcessingState.completed);
     } catch (_) {}
     _playingVoice = false;
+    if (_music) _musicPlayer.play();
     try {
       await File(path).delete();
     } catch (_) {}
@@ -849,172 +999,303 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // ---------------------------------------------------------- pose
   CatPose _pose() {
+    // Action progress 0..1 (sleeping/idle loop on _t instead).
+    final p = _actionTotal > 0
+        ? _clamp01(1 - _actionLeft / _actionTotal)
+        : 0.0;
+    final env = _env(p, 0, 1); // smooth in/out envelope for one-shots
     var eyeOpen = _blink > 0 ? 0.08 : 1.0;
-    var mouth = 0.0, bob = math.sin(_t * 2.2) * 2.5, tilt = 0.0;
+    var mouth = 0.0;
+    var bob = math.sin(_t * 2.2) * 2.5;
+    var tilt = math.sin(_t * 0.9) * 0.015;
     var squash = 1 + math.sin(_t * 2.2) * 0.012; // breathing
     var paw = 0.0, leftPaw = 0.0, roll = 0.0, walk = 0.0;
-    var expr = 0, tears = 0.0, dizzy = 0.0, angry = 0.0, sour = 0.0, spicy = 0.0;
-    final tail = math.sin(_t * 2.6) * 0.28;
+    var expr = 0;
+    var tears = 0.0, dizzy = 0.0, angry = 0.0, sour = 0.0, spicy = 0.0;
+    var tail = math.sin(_t * 2.6) * 0.28 + math.sin(_t * 1.1) * 0.08;
+    var ear = _ear > 0 ? math.sin(_t * 40) * 0.25 * _env(1 - _ear / 0.35, 0, 1) : 0.0;
     switch (_action) {
       case CatAction.talking:
-        mouth = 0.35 + 0.4 * (0.5 + 0.5 * math.sin(_t * 13));
-        bob = math.sin(_t * 6) * 3;
+        mouth = 0.08 + _lip * 0.85;
+        bob = math.sin(_t * 5.2) * 2.4;
+        tilt = math.sin(_t * 1.7) * 0.045;
+        eyeOpen = 0.92;
         break;
       case CatAction.singing:
         expr = 10;
-        mouth = 0.45 + 0.4 * (0.5 + 0.5 * math.sin(_t * 7));
-        tilt = math.sin(_t * 2.4) * 0.09;
-        paw = 0.6 + 0.3 * math.sin(_t * 4);
+        mouth = 0.25 + _lip * 0.7;
+        tilt = math.sin(_t * 2.4) * 0.1;
+        bob = -math.max(0, math.sin(_t * 4.8)) * 5;
+        paw = 0.55 + 0.35 * math.sin(_t * 4);
+        leftPaw = 0.55 + 0.35 * math.sin(_t * 4 + math.pi);
         break;
       case CatAction.dancing:
-        final style = _danceStyle;
-        if (style == 0) bob = -math.max(0, math.sin(_t * 7)) * 22;
-        if (style == 1) roll = math.sin(_t * 3.2) * 0.5;
-        if (style == 2) tilt = math.sin(_t * 5) * 0.22;
-        if (style == 3) bob = -math.max(0, math.sin(_t * 5.5)) * 34;
-        if (style == 4) squash = 1 + math.sin(_t * 9) * 0.07;
-        if (style == 5) tilt = math.sin(_t * 6.5) * 0.16;
-        paw = 0.8;
-        leftPaw = 0.8;
-        mouth = 0.5;
+        // Beat-synced: ~132 BPM, each style a distinct eased pattern.
+        final beat = _t * 2.2;
+        final frac = beat - beat.floorToDouble();
+        final bounce = math.pow(math.sin(frac * math.pi), 1.6).toDouble();
         expr = 1;
+        mouth = 0.35 + _lip * 0.4;
+        switch (_danceStyle) {
+          case 0: // Bounce
+            bob = -bounce * 24;
+            squash = 1 - (1 - bounce) * 0.05 + bounce * 0.03;
+            paw = 0.4 + bounce * 0.6;
+            leftPaw = 0.4 + bounce * 0.6;
+          case 1: // Spin Party
+            roll = math.sin(_t * 3.4) * 0.55;
+            bob = -bounce * 12;
+            paw = 1;
+            leftPaw = 1;
+          case 2: // Side Shuffle
+            tilt = math.sin(beat * math.pi) * 0.24;
+            bob = -bounce * 8;
+            paw = 0.3 + math.max(0, math.sin(beat * math.pi)) * 0.7;
+            leftPaw = 0.3 + math.max(0, -math.sin(beat * math.pi)) * 0.7;
+          case 3: // Jump Star
+            bob = -math.pow(math.sin(frac * math.pi), 1.2).toDouble() * 38;
+            paw = bounce;
+            leftPaw = bounce;
+            squash = 1 + bounce * 0.05 - (1 - bounce) * 0.06;
+          case 4: // Wiggle
+            squash = 1 + math.sin(_t * 9) * 0.07;
+            tilt = math.sin(_t * 9) * 0.1;
+            bob = math.sin(_t * 18) * 2;
+            paw = 0.6;
+            leftPaw = 0.6;
+          default: // Tail Twist
+            tilt = math.sin(_t * 6.5) * 0.17;
+            bob = -bounce * 10;
+            paw = 0.5 + 0.4 * math.sin(_t * 6.5);
+            leftPaw = 0.5 - 0.4 * math.sin(_t * 6.5);
+        }
+        tail = math.sin(_t * 8.8) * 0.55;
         break;
       case CatAction.eating:
       case CatAction.drinking:
-        mouth = 0.3 + 0.35 * (0.5 + 0.5 * math.sin(_t * 11));
-        bob = math.sin(_t * 11) * 2;
-        eyeOpen = 0.4;
+        // Head dip toward bowl, then chew cycles.
+        final dip = _env(p, 0, 0.35);
+        final chew = 0.5 + 0.5 * math.sin(_t * 10.5);
+        tilt = dip * 0.16;
+        bob = dip * 9 + chew * 1.6;
+        mouth = 0.12 + chew * 0.42;
+        eyeOpen = 0.45;
+        paw = 0.25;
+        leftPaw = 0.25;
         break;
       case CatAction.laughing:
         expr = 1;
-        mouth = 0.8;
-        bob = math.sin(_t * 16) * 5;
-        roll = math.sin(_t * 5) * 0.35;
-        eyeOpen = 0.1;
+        mouth = 0.55 + 0.35 * env;
+        bob = math.sin(_t * 15) * 4.5 * env;
+        roll = math.sin(_t * 4.6) * 0.38 * env;
+        tilt = math.sin(_t * 7.5) * 0.08 * env;
+        eyeOpen = 0.12;
+        paw = 0.5 * env;
+        leftPaw = 0.5 * env;
         break;
       case CatAction.purring:
         eyeOpen = 0.1;
-        tilt = 0.08;
-        squash = 1.02;
+        tilt = 0.09 * env + math.sin(_t * 1.8) * 0.02;
+        squash = 1 + 0.025 * env + math.sin(_t * 9) * 0.006; // purr vibration
+        tail = math.sin(_t * 1.6) * 0.18;
         break;
       case CatAction.surprised:
         expr = 7;
-        bob = -math.max(0, math.sin(math.min(1, 1.4 - _actionLeft) * math.pi)) * 30;
-        mouth = 0.6;
+        // Startle: quick hop up, freeze, settle.
+        bob = -_env(p, 0.05, 0.75) * 30;
+        squash = 1 + _env(p, 0, 0.3) * 0.06 - _env(p, 0.7, 1) * 0.05;
+        mouth = 0.65 * env;
+        paw = 0.8 * env;
+        leftPaw = 0.8 * env;
+        eyeOpen = 1;
         break;
       case CatAction.highFive:
-        paw = 1;
-        mouth = 0.45;
-        bob = -8;
+        paw = _easeOut(_phase(p, 0, 0.35)) - _phase(p, 0.75, 1) * 0.9;
+        bob = -_env(p, 0.1, 0.8) * 10;
+        mouth = 0.5 * env;
+        tilt = -0.06 * env;
         break;
       case CatAction.sleeping:
         expr = 4;
         eyeOpen = 0;
-        bob = math.sin(_t * 1.4) * 3;
-        squash = 1 + math.sin(_t * 1.4) * 0.02;
+        // Slow deep breathing, relaxed ears and tail.
+        final br = math.sin(_t * 1.25);
+        bob = br * 2.6;
+        squash = 1 + br * 0.022;
+        tilt = 0.07;
+        tail = math.sin(_t * 0.7) * 0.1;
+        ear = 0.12;
         break;
       case CatAction.showering:
         eyeOpen = 0.15;
-        bob = math.sin(_t * 9) * 3;
+        // Scrub wiggle.
+        roll = math.sin(_t * 8.5) * 0.07;
+        tilt = math.sin(_t * 8.5 + 1.2) * 0.06;
+        bob = math.sin(_t * 17) * 2.2;
+        paw = 0.65 + 0.3 * math.sin(_t * 8.5);
+        leftPaw = 0.65 - 0.3 * math.sin(_t * 8.5);
+        mouth = 0.3;
         break;
       case CatAction.brushing:
-        mouth = 0.55 + 0.3 * math.sin(_t * 14);
-        tilt = math.sin(_t * 7) * 0.05;
+        mouth = 0.5 + 0.28 * math.sin(_t * 13);
+        tilt = math.sin(_t * 6.5) * 0.055;
+        paw = 0.85;
         break;
       case CatAction.crying:
         expr = 2;
-        tears = 1;
-        mouth = 0.5;
-        bob = math.sin(_t * 10) * 3;
+        tears = env;
+        mouth = 0.45 * env;
+        bob = math.sin(_t * 9) * 2.6 * env;
+        tilt = 0.1 * env;
+        eyeOpen = 0.55;
         break;
       case CatAction.angry:
         expr = 3;
-        angry = 1;
-        tilt = math.sin(_t * 18) * 0.03;
+        angry = env;
+        tilt = math.sin(_t * 17) * 0.035 * env;
+        bob = -3 * env;
+        squash = 1 + 0.03 * env;
+        tail = math.sin(_t * 7) * 0.5;
+        ear = 0.35 * env;
         break;
       case CatAction.yawning:
         expr = 5;
-        mouth = 0.95;
-        eyeOpen = 0.15;
-        paw = 0.7;
+        // Slow open, hold, close; paw covers mouth at the peak; stretch.
+        mouth = _env(p, 0.05, 0.95) * 0.95;
+        eyeOpen = 1 - _env(p, 0, 0.8) * 0.85;
+        paw = _env(p, 0.3, 0.95) * 0.75;
+        squash = 1 + _env(p, 0.1, 0.9) * 0.045;
+        bob = -_env(p, 0.1, 0.9) * 5;
         break;
       case CatAction.sneezing:
         expr = 6;
-        eyeOpen = 0.05;
-        bob = math.sin(math.min(1, 1.2 - _actionLeft) * math.pi) * 14;
-        mouth = 0.7;
+        // Anticipation: head pulls back, then explosive forward sneeze.
+        final anti = _phase(p, 0, 0.45);
+        final blast = _env(p, 0.45, 0.72);
+        tilt = -anti * 0.14 + blast * 0.3;
+        bob = -anti * 6 + blast * 16;
+        eyeOpen = 1 - anti * 0.7 - blast * 0.3;
+        mouth = anti * 0.35 + blast * 0.75;
+        squash = 1 + anti * 0.03 - blast * 0.05;
         break;
       case CatAction.burping:
         expr = 7;
-        mouth = 0.85;
-        squash = 1.04;
+        final b = _env(p, 0.25, 0.8);
+        mouth = b * 0.9;
+        squash = 1 + b * 0.05;
+        bob = -b * 4;
+        tilt = b * 0.07;
         break;
       case CatAction.hiccup:
-        bob = -math.max(0, math.sin(_t * 9)) * 12;
-        mouth = 0.5;
         expr = 7;
+        // Three sharp hiccup pops.
+        final h = math.pow(math.max(0, math.sin(p * math.pi * 3)), 3).toDouble();
+        bob = -h * 15;
+        mouth = h * 0.6;
+        squash = 1 + h * 0.04;
+        eyeOpen = 1 - h * 0.4;
         break;
       case CatAction.dizzy:
-        dizzy = 1;
-        roll = math.sin(_t * 2.2) * 0.4;
-        tilt = math.sin(_t * 3.1) * 0.18;
-        mouth = 0.35;
+        dizzy = env;
+        roll = math.sin(_t * 2.1) * 0.42 * env;
+        tilt = math.sin(_t * 3.0) * 0.2 * env;
+        bob = math.sin(_t * 4.2) * 3 * env;
+        mouth = 0.35 * env;
+        eyeOpen = 0.7;
         break;
       case CatAction.jumping:
-        bob = -math.max(0, math.sin(math.min(1, 1.2 - _actionLeft) * math.pi)) * 46;
-        paw = 0.7;
-        leftPaw = 0.7;
-        mouth = 0.6;
+        // Anticipation crouch -> launch stretch -> land squash -> recover.
+        final crouch = _env(p, 0, 0.32);
+        final air = _env(p, 0.22, 0.82);
+        final land = _env(p, 0.78, 1);
+        bob = crouch * 10 - air * 54;
+        squash = 1 - crouch * 0.13 + air * 0.07 - land * 0.1;
+        paw = air * 0.85;
+        leftPaw = air * 0.85;
+        mouth = 0.25 + air * 0.45;
+        tilt = -air * 0.05;
+        tail = math.sin(_t * 5) * 0.4;
         break;
       case CatAction.waving:
-        paw = 1;
-        tilt = math.sin(_t * 6) * 0.05;
-        mouth = 0.45;
+        // Paw up with eased oscillation, friendly head tilt.
+        paw = _easeOut(_phase(p, 0, 0.25)) * (1 - _phase(p, 0.8, 1));
+        tilt = (0.08 + math.sin(_t * 7) * 0.045) * env;
+        bob = -math.max(0, math.sin(_t * 7)) * 3 * env;
+        mouth = 0.5 * env;
         break;
       case CatAction.walking:
-        walk = _t * 9;
-        bob = -math.max(0, math.sin(_t * 9)) * 6;
-        tilt = _walkDir * 0.06;
+        walk = _t * 8.6;
+        // Double-bounce gait with arm swing and forward lean.
+        bob = -math.max(0, math.sin(_t * 17.2)) * 4.5;
+        tilt = _walkDir * 0.055;
+        paw = math.max(0, math.sin(_t * 8.6)) * 0.45;
+        leftPaw = math.max(0, -math.sin(_t * 8.6)) * 0.45;
+        squash = 1 + math.sin(_t * 17.2) * 0.015;
+        tail = math.sin(_t * 4.3) * 0.35;
         break;
       case CatAction.sour:
         expr = 8;
-        sour = 1;
-        eyeOpen = 0.25;
-        tilt = math.sin(_t * 12) * 0.06;
+        sour = env;
+        eyeOpen = 1 - env * 0.75;
+        tilt = math.sin(_t * 11) * 0.07 * env;
+        bob = math.sin(_t * 22) * 1.8 * env;
         break;
       case CatAction.spicy:
         expr = 9;
-        spicy = 1;
-        mouth = 0.8;
-        bob = math.sin(_t * 14) * 4;
+        spicy = env;
+        mouth = 0.85 * env;
+        bob = math.sin(_t * 13) * 4 * env;
+        paw = 0.7 * env + math.sin(_t * 13) * 0.2 * env;
+        leftPaw = 0.7 * env - math.sin(_t * 13) * 0.2 * env;
         break;
       case CatAction.toilet:
         eyeOpen = 0.3;
-        squash = 0.96;
+        squash = 0.96 + math.sin(_t * 3) * 0.008;
+        tilt = 0.05;
         break;
       case CatAction.idle:
         if (_energy < 25) {
           expr = 4;
           eyeOpen = math.min(eyeOpen, 0.45);
+          bob = math.sin(_t * 1.6) * 2;
+          tilt = math.sin(_t * 0.8) * 0.05;
         }
         break;
     }
+    // ---- smooth transitions: lerp every channel toward its target ----
+    const f = 0.38; // ~30fps tick => settles in ~150ms, no snapping
+    _sEye = _lerpD(_sEye, eyeOpen, 0.55);
+    _sMouth = _lerpD(_sMouth, mouth, 0.65);
+    _sBob = _lerpD(_sBob, bob, 0.6);
+    _sTilt = _lerpD(_sTilt, tilt, f);
+    _sSquash = _lerpD(_sSquash, squash, 0.5);
+    _sPaw = _lerpD(_sPaw, paw, 0.5);
+    _sLeftPaw = _lerpD(_sLeftPaw, leftPaw, 0.5);
+    _sRoll = _lerpD(_sRoll, roll, f);
+    _sTail = _lerpD(_sTail, tail, 0.5);
+    _sEar = _lerpD(_sEar, ear, 0.6);
+    // Eyes follow finger; wander when idle and finger is away.
+    final fingerAway = _t - _pointerAt > 3;
+    final targetLookX = fingerAway ? _idleLookX : _lookX.clamp(-1.0, 1.0);
+    final targetLookY = fingerAway ? _idleLookY : _lookY.clamp(-1.0, 1.0);
+    _sLookX = _lerpD(_sLookX, targetLookX, 0.18);
+    _sLookY = _lerpD(_sLookY, targetLookY, 0.18);
     return CatPose(
-      eyeOpen: eyeOpen,
-      mouthOpen: mouth,
-      tailAngle: _action == CatAction.dancing ? math.sin(_t * 9) * 0.55 : tail,
-      bob: bob,
-      tilt: tilt,
-      squash: squash,
-      pawRaise: paw,
-      leftPawRaise: leftPaw,
-      earTwitch: _ear > 0 ? math.sin(_t * 40) * 0.25 : 0,
+      eyeOpen: _sEye.clamp(0.0, 1.0),
+      mouthOpen: _sMouth.clamp(0.0, 1.0),
+      tailAngle: _sTail,
+      bob: _sBob,
+      tilt: _sTilt,
+      squash: _sSquash,
+      pawRaise: _sPaw.clamp(0.0, 1.0),
+      leftPawRaise: _sLeftPaw.clamp(0.0, 1.0),
+      earTwitch: _sEar,
       sleeping: _action == CatAction.sleeping,
       foam: _foam,
-      lookX: _lookX,
-      lookY: _lookY,
+      lookX: _sLookX,
+      lookY: _sLookY,
       expression: expr,
-      roll: roll,
+      roll: _sRoll,
       walkPhase: walk,
       shirt: _equipped['shirt'] ?? 0,
       hat: _equipped['hat'] ?? -1,
@@ -1422,7 +1703,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _spawnAt = math.max(0.35, 0.9 / _difficulty);
         _ents.add(Ent(_rand.nextDouble() * 0.85 + 0.05, -0.05,
             (0.25 + _rand.nextDouble() * 0.2) * _difficulty,
-            _game == 1 ? '🐟' : '🎈'));
+            _game == 1 ? '🐟' : '🎈',
+            kind: _rand.nextInt(5)));
       }
       for (final e in _ents) {
         e.y += e.vy * dt;
@@ -1540,7 +1822,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _roundBtn(String emoji, String label, double need, VoidCallback onTap,
       {bool active = false}) {
-    return GestureDetector(
+    final base = _needColor(need);
+    return _Pressable(
       onTap: () {
         _playSound('click');
         onTap();
@@ -1553,12 +1836,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             height: 60,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: _needColor(need).withValues(alpha: active ? 1 : 0.85),
+              gradient: RadialGradient(
+                center: const Alignment(-0.35, -0.45),
+                radius: 1.15,
+                colors: [
+                  Color.lerp(base, Colors.white, 0.45)!,
+                  base,
+                  Color.lerp(base, Colors.black, 0.22)!,
+                ],
+                stops: const [0.0, 0.55, 1.0],
+              ),
               border: Border.all(
                   color: active ? Colors.white : Colors.white54,
                   width: active ? 4 : 2),
-              boxShadow: const [
-                BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 3))
+              boxShadow: [
+                BoxShadow(
+                    color: base.withValues(alpha: 0.5),
+                    blurRadius: active ? 12 : 6,
+                    offset: const Offset(0, 3))
               ],
             ),
             alignment: Alignment.center,
@@ -1593,20 +1888,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _needBar(String emoji, double value) {
+    final frac = (value / 100).clamp(0.0, 1.0);
+    // Smooth red -> amber -> green colour transition.
+    final color = frac < 0.3
+        ? Color.lerp(Colors.red, Colors.amber, frac / 0.3)!
+        : Color.lerp(Colors.amber, Colors.green, (frac - 0.3) / 0.7)!;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(emoji, style: const TextStyle(fontSize: 15)),
         const SizedBox(width: 3),
-        SizedBox(
-          width: 52,
+        Container(
+          width: 54,
+          height: 11,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: Colors.white70),
+          ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(6),
-            child: LinearProgressIndicator(
-              value: (value / 100).clamp(0.0, 1.0),
-              minHeight: 9,
-              backgroundColor: Colors.white54,
-              color: _needColor(value),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: frac),
+              duration: const Duration(milliseconds: 450),
+              builder: (ctx, v, _) => LinearProgressIndicator(
+                value: v,
+                minHeight: 11,
+                backgroundColor: Colors.transparent,
+                color: color,
+              ),
             ),
           ),
         ),
@@ -1624,43 +1934,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return Scaffold(
       body: Listener(
         onPointerMove: (e) {
+          _pointerAt = _t;
           _lookX = ((e.position.dx / size.width) - 0.5) * 2;
           _lookY = ((e.position.dy / size.height) - 0.45) * 2;
         },
         onPointerDown: (e) {
+          _pointerAt = _t;
           _lookX = ((e.position.dx / size.width) - 0.5) * 2;
           _lookY = ((e.position.dy / size.height) - 0.45) * 2;
         },
         child: Stack(
           children: [
-            // room background
+            // room scene (Part 3 painter: walls, floor, furniture, garden)
             Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: _wallColors,
-                  ),
+              child: CustomPaint(
+                painter: RoomPainter(
+                  room: _room,
+                  wall: _wallColors,
+                  floor: _floorColor,
+                  lampOn: _lampOn,
+                  bed: _equipped['bed'] ?? 0,
+                  lamp: _equipped['lamp'] ?? 0,
+                  plant: _equipped['plant'] ?? -1,
+                  catX: _catX,
+                  t: _t,
                 ),
               ),
             ),
             if (_room == Room.playground)
               Positioned.fill(child: GameWidget(game: _sparkles)),
-            // floor
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: size.height * 0.20,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: _floorColor.withValues(alpha: 0.75),
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.elliptical(400, 60)),
-                ),
-              ),
-            ),
             _roomDecor(size),
             // cat + sidekick
             if (_game == 0) _catArea(size),
@@ -1678,28 +1980,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               alpha: (p.life / 1.4).clamp(0.0, 1.0)))),
                 ),
               ),
-            // speech bubble
+            // speech bubble (rounded, gradient, tail pointer to Mimi)
             if (_speechLeft > 0 && _speech.isNotEmpty)
               Positioned(
-                top: size.height * 0.16,
-                left: size.width * 0.14,
-                right: size.width * 0.14,
-                child: IgnorePointer(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(22),
-                      boxShadow: const [
-                        BoxShadow(color: Colors.black26, blurRadius: 8)
-                      ],
-                    ),
-                    child: Text(_speech,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                            fontSize: 19, fontWeight: FontWeight.bold)),
-                  ),
-                ),
+                top: size.height * 0.155,
+                left: size.width * 0.13,
+                right: size.width * 0.13,
+                child: IgnorePointer(child: _speechBubble()),
               ),
             _topBar(),
             if (_game == 0) _bottomBar(),
@@ -1710,58 +1997,148 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _speechBubble() {
+    final listening = _recording;
+    final dots = listening ? '.' * (1 + (_t * 2.4).floor() % 3) : '';
+    final text = listening ? '${t('listening')}$dots' : _speech;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: listening
+                  ? [Colors.red.shade50, Colors.white]
+                  : [Colors.white, Colors.orange.shade50],
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+            ),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(
+                color: listening ? Colors.red.shade300 : Colors.orange.shade200,
+                width: 2),
+            boxShadow: const [
+              BoxShadow(color: Colors.black26, blurRadius: 9, offset: Offset(0, 3))
+            ],
+          ),
+          child: Text(text,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF4E342E))),
+        ),
+        // tail pointer
+        Transform.translate(
+          offset: const Offset(0, -7),
+          child: Transform.rotate(
+            angle: math.pi / 4,
+            child: Container(
+              width: 15,
+              height: 15,
+              decoration: BoxDecoration(
+                color: listening ? Colors.white : Colors.orange.shade50,
+                border: Border(
+                  right: BorderSide(
+                      color: listening
+                          ? Colors.red.shade300
+                          : Colors.orange.shade200,
+                      width: 2),
+                  bottom: BorderSide(
+                      color: listening
+                          ? Colors.red.shade300
+                          : Colors.orange.shade200,
+                      width: 2),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Pulsing mic + live level meter shown while recording.
+  Widget _recordingIndicator() {
+    final pulse = 1 + 0.16 * math.sin(_t * 6);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Transform.scale(
+            scale: pulse,
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(colors: [
+                  Colors.red.shade300,
+                  Colors.red.shade700,
+                ]),
+                boxShadow: [
+                  BoxShadow(
+                      color: Colors.red.withValues(alpha: 0.45),
+                      blurRadius: 12,
+                      spreadRadius: 2)
+                ],
+              ),
+              alignment: Alignment.center,
+              child: const Text('🎤', style: TextStyle(fontSize: 20)),
+            ),
+          ),
+          const SizedBox(width: 10),
+          // level bars
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              for (var i = 0; i < 9; i++)
+                Container(
+                  width: 7,
+                  height: 8.0 + i * 3.2,
+                  margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(3),
+                    color: _ampLevel * 9 > i
+                        ? (i < 5
+                            ? Colors.green
+                            : (i < 7 ? Colors.amber : Colors.red))
+                        : Colors.black12,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(width: 10),
+          Text(t('tapStop'),
+              style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.red)),
+        ],
+      ),
+    );
+  }
+
   Widget _roomDecor(Size size) {
-    final plant = _equipped['plant'];
+    // Scene furniture is drawn by RoomPainter; here only interactive
+    // overlays: bedroom lamp tap area, bathroom duck, sleep bubbles.
     return Stack(
       children: [
-        if (plant != null)
+        if (_room == Room.bedroom)
           Positioned(
-            left: 14,
+            left: size.width * 0.02,
             bottom: size.height * 0.17,
-            child: Text(['🪴', '🌻', '🌴'][plant.clamp(0, 2)],
-                style: const TextStyle(fontSize: 54)),
-          ),
-        if (_room == Room.bedroom)
-          Positioned(
-            right: 10,
-            bottom: size.height * 0.15,
-            child: Text(
-                ['🛏️', '☁️', '🚀'][(_equipped['bed'] ?? 0).clamp(0, 2)],
-                style: const TextStyle(fontSize: 76)),
-          ),
-        if (_room == Room.bedroom)
-          Positioned(
-            right: 26,
-            top: size.height * 0.13,
+            width: size.width * 0.24,
+            height: size.height * 0.16,
             child: GestureDetector(
               onTap: () {
                 setState(() => _lampOn = !_lampOn);
                 _playSound('click');
               },
-              child: Text(
-                  _lampOn
-                      ? ['💡', '🌙', '⭐'][(_equipped['lamp'] ?? 0).clamp(0, 2)]
-                      : '🌑',
-                  style: const TextStyle(fontSize: 48)),
+              child: const ColoredBox(color: Colors.transparent),
             ),
-          ),
-        if (_room == Room.garden)
-          const Positioned(
-            left: 16,
-            top: 110,
-            child: Text('🌳', style: TextStyle(fontSize: 64)),
-          ),
-        if (_room == Room.garden)
-          const Positioned(
-            right: 16,
-            top: 120,
-            child: Text('🌻', style: TextStyle(fontSize: 44)),
-          ),
-        if (_room == Room.kitchen)
-          const Positioned(
-            left: 12,
-            top: 110,
-            child: Text('🧊', style: TextStyle(fontSize: 52)),
           ),
         if (_room == Room.bathroom)
           Positioned(
@@ -1861,39 +2238,82 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             Row(
               children: [
                 // level ring
-                SizedBox(
-                  width: 56,
-                  height: 56,
+                Container(
+                  width: 58,
+                  height: 58,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: const RadialGradient(
+                      center: Alignment(-0.35, -0.45),
+                      colors: [Colors.white, Color(0xFFFFE0B2)],
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                          color: Colors.black26,
+                          blurRadius: 6,
+                          offset: Offset(0, 3))
+                    ],
+                  ),
                   child: Stack(
                     alignment: Alignment.center,
                     children: [
                       SizedBox(
-                        width: 56,
-                        height: 56,
-                        child: CircularProgressIndicator(
-                          value: (_xp / _xpNeed).clamp(0.0, 1.0),
-                          strokeWidth: 6,
-                          backgroundColor: Colors.white54,
-                          color: Colors.deepOrange,
+                        width: 54,
+                        height: 54,
+                        child: TweenAnimationBuilder<double>(
+                          tween: Tween<double>(
+                              end: (_xp / _xpNeed).clamp(0.0, 1.0)),
+                          duration: const Duration(milliseconds: 500),
+                          builder: (ctx, v, _) => CircularProgressIndicator(
+                            value: v,
+                            strokeWidth: 6,
+                            backgroundColor: Colors.orange.shade100,
+                            color: Colors.deepOrange,
+                          ),
                         ),
                       ),
-                      Text('$_level',
-                          style: const TextStyle(
-                              fontSize: 20, fontWeight: FontWeight.bold)),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('$_level',
+                              style: const TextStyle(
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.bold,
+                                  height: 1)),
+                          Text(t('level'),
+                              style: const TextStyle(
+                                  fontSize: 8,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.deepOrange)),
+                        ],
+                      ),
                     ],
                   ),
                 ),
                 const Spacer(),
                 Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.9),
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFFFFF8E1), Color(0xFFFFE082)],
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                    ),
                     borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: Colors.amber.shade600, width: 2),
+                    boxShadow: const [
+                      BoxShadow(
+                          color: Colors.black26,
+                          blurRadius: 6,
+                          offset: Offset(0, 3))
+                    ],
                   ),
                   child: Text('🪙 $_coins',
                       style: const TextStyle(
-                          fontSize: 20, fontWeight: FontWeight.bold)),
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF5D4037))),
                 ),
                 const Spacer(),
                 IconButton.filled(
@@ -2140,6 +2560,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 }, selected: _micOn),
               ],
             ),
+            if (_recording) _recordingIndicator(),
           ],
         ));
       case Room.kitchen:
@@ -2378,76 +2799,221 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _foodTile(Food f) {
+    final tasteColor = switch (f.taste) {
+      'sour' => Colors.lime.shade600,
+      'spicy' => Colors.red.shade400,
+      'sweet' => Colors.pink.shade300,
+      _ => Colors.orange.shade400,
+    };
     return Container(
-      width: 58,
-      padding: const EdgeInsets.symmetric(vertical: 5),
+      width: 60,
+      padding: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.orange.shade50,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.orange.shade200),
+        gradient: LinearGradient(
+          colors: [Colors.white, Color.lerp(tasteColor, Colors.white, 0.78)!],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: tasteColor.withValues(alpha: 0.55), width: 1.6),
+        boxShadow: const [
+          BoxShadow(color: Colors.black12, blurRadius: 4, offset: Offset(0, 2))
+        ],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(f.emoji, style: const TextStyle(fontSize: 26)),
-          Text(f.price == 0 ? 'FREE' : '🪙${f.price}',
-              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+          Text(f.emoji, style: const TextStyle(fontSize: 27)),
+          const SizedBox(height: 2),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                  colors: [Color(0xFFFFF8E1), Color(0xFFFFE082)]),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.amber.shade600),
+            ),
+            child: Text(f.price == 0 ? 'FREE' : '🪙${f.price}',
+                style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF5D4037))),
+          ),
         ],
       ),
     );
   }
 
   Widget _shopPanel(List<String> slots) {
-    final items = shopItems.where((i) => slots.contains(i.slot)).toList();
-    return _panel(Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      alignment: WrapAlignment.center,
+    final tab = _shopTab.clamp(0, slots.length - 1);
+    final items =
+        shopItems.where((i) => i.slot == slots[tab]).toList();
+    const slotEmoji = {
+      'shirt': '👕', 'hat': '🧢', 'glasses': '🕶️', 'bow': '🎀',
+      'scarf': '🧣', 'wall': '🖼️', 'floor': '🟫', 'bed': '🛏️',
+      'lamp': '💡', 'plant': '🪴',
+    };
+    return _panel(Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        for (final item in items)
-          GestureDetector(
-            onTap: () => _buyOrEquip(item),
-            child: Container(
-              width: 84,
-              padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
-              decoration: BoxDecoration(
-                color: _equipped[item.slot] == item.variant &&
-                        _owned.contains(item.id)
-                    ? Colors.green.shade100
-                    : Colors.orange.shade50,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                    color: _equipped[item.slot] == item.variant &&
-                            _owned.contains(item.id)
-                        ? Colors.green
-                        : Colors.orange.shade200,
-                    width: 2),
+        // category tabs
+        Wrap(
+          spacing: 6,
+          alignment: WrapAlignment.center,
+          children: [
+            for (var i = 0; i < slots.length; i++)
+              ChoiceChip(
+                label: Text(slotEmoji[slots[i]] ?? '⭐',
+                    style: const TextStyle(fontSize: 17)),
+                selected: i == tab,
+                selectedColor: Colors.orange.shade200,
+                backgroundColor: Colors.orange.shade50,
+                side: BorderSide(color: Colors.orange.shade200),
+                onSelected: (_) {
+                  _playSound('click');
+                  setState(() => _shopTab = i);
+                },
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(item.emoji, style: const TextStyle(fontSize: 30)),
-                  Text(_lang == 'bn' ? item.bn : item.en,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 11),
-                      maxLines: 2),
-                  Text(
-                    _owned.contains(item.id)
-                        ? (_equipped[item.slot] == item.variant
-                            ? '✓ ${t('equipped')}'
-                            : t('equip'))
-                        : (_level < item.level
-                            ? '🔒 Lv${item.level}'
-                            : '🪙 ${item.price}'),
-                    style: const TextStyle(
-                        fontSize: 11, fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 7,
+          runSpacing: 7,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final item in items) _shopCard(item),
+          ],
+        ),
       ],
     ));
+  }
+
+  Widget _shopCard(ShopItem item) {
+    final owned = _owned.contains(item.id);
+    final equipped = owned && _equipped[item.slot] == item.variant;
+    final locked = !owned && _level < item.level;
+    return _Pressable(
+      onTap: () => _buyOrEquip(item),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Container(
+            width: 86,
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: equipped
+                    ? [Colors.green.shade50, Colors.green.shade200]
+                    : [Colors.white, Colors.orange.shade100],
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                  color: equipped ? Colors.green : Colors.orange.shade300,
+                  width: equipped ? 2.6 : 1.6),
+              boxShadow: const [
+                BoxShadow(
+                    color: Colors.black12, blurRadius: 5, offset: Offset(0, 2))
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Opacity(
+                  opacity: locked ? 0.45 : 1,
+                  child: Text(item.emoji, style: const TextStyle(fontSize: 32)),
+                ),
+                Text(_lang == 'bn' ? item.bn : item.en,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 11),
+                    maxLines: 2),
+                const SizedBox(height: 3),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: equipped
+                          ? [Colors.green.shade400, Colors.green.shade600]
+                          : (locked
+                              ? [Colors.grey.shade400, Colors.grey.shade600]
+                              : const [Color(0xFFFFF8E1), Color(0xFFFFE082)]),
+                    ),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(
+                        color: equipped || locked
+                            ? Colors.white54
+                            : Colors.amber.shade600),
+                  ),
+                  child: Text(
+                    equipped
+                        ? '✓ ${t('equipped')}'
+                        : (owned
+                            ? t('equip')
+                            : (locked
+                                ? '🔒 Lv${item.level}'
+                                : '🪙 ${item.price}')),
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: equipped || locked
+                            ? Colors.white
+                            : const Color(0xFF5D4037)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (equipped)
+            Positioned(
+              top: -7,
+              right: -7,
+              child: Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(colors: [
+                    Colors.green.shade300,
+                    Colors.green.shade700,
+                  ]),
+                  border: Border.all(color: Colors.white, width: 2),
+                  boxShadow: const [
+                    BoxShadow(color: Colors.black26, blurRadius: 4)
+                  ],
+                ),
+                alignment: Alignment.center,
+                child: const Text('✓',
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold)),
+              ),
+            ),
+          if (locked)
+            Positioned(
+              top: -7,
+              right: -7,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade700,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.white, width: 1.6),
+                ),
+                child: Text('Lv${item.level}',
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold)),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   Widget _settingsPanel() {
@@ -2658,16 +3224,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (_game == 1 || _game == 2)
             for (final e in _ents)
               Positioned(
-                left: e.x * size.width - 30,
+                left: e.x * size.width - 34,
                 top: 50 + e.y * (height - 110),
                 child: GestureDetector(
                   onTap: () => _tapEnt(e),
-                  child: Text(e.emoji, style: const TextStyle(fontSize: 56)),
+                  child: SizedBox(
+                    width: 68,
+                    height: 76,
+                    child: CustomPaint(
+                      painter: _game == 1
+                          ? FishPainter(e.kind, _t)
+                          : BalloonPainter(e.kind, _t),
+                    ),
+                  ),
                 ),
               ),
-          if (_game == 3)
+          if (_game == 3) ...[
+            // ground shadow shrinks as the ball rises
             Positioned(
-              left: _ballX * size.width - 36,
+              left: _ballX * size.width - 30,
+              top: height - 34,
+              child: Container(
+                width: 60,
+                height: 13,
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(
+                      alpha: (0.30 - _ballY * 0.18).clamp(0.05, 0.3)),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+              ),
+            ),
+            Positioned(
+              left: _ballX * size.width - 38,
               top: 50 + _ballY * (height - 140),
               child: GestureDetector(
                 onTap: () {
@@ -2677,9 +3265,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   _playSound('boing');
                   setState(() {});
                 },
-                child: const Text('🏀', style: TextStyle(fontSize: 68)),
+                child: SizedBox(
+                  width: 76,
+                  height: 76,
+                  child: CustomPaint(painter: BallPainter(_t)),
+                ),
               ),
             ),
+          ],
           if (_game == 4)
             Positioned.fill(
               top: 56,
@@ -2694,20 +3287,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       onTap: () => _tapCard(i),
                       child: Container(
                         decoration: BoxDecoration(
-                          color: _matched.contains(i)
-                              ? Colors.green.shade200
-                              : (_flipped.contains(i)
-                                  ? Colors.white
-                                  : Colors.deepOrange.shade300),
+                          gradient: LinearGradient(
+                            colors: _matched.contains(i)
+                                ? [Colors.green.shade100, Colors.green.shade300]
+                                : (_flipped.contains(i)
+                                    ? [Colors.white, Colors.orange.shade50]
+                                    : [
+                                        Colors.deepOrange.shade300,
+                                        Colors.deepOrange.shade600
+                                      ]),
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                          ),
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(color: Colors.white, width: 3),
+                          boxShadow: const [
+                            BoxShadow(
+                                color: Colors.black26,
+                                blurRadius: 6,
+                                offset: Offset(0, 3))
+                          ],
                         ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          _flipped.contains(i) || _matched.contains(i)
-                              ? ['🐟', '🎈', '⭐', '🍰', '🌈', '🐾'][_cards[i]]
-                              : '❓',
-                          style: const TextStyle(fontSize: 44),
+                        child: CustomPaint(
+                          painter: (_flipped.contains(i) ||
+                                  _matched.contains(i))
+                              ? CardFacePainter(_cards[i])
+                              : const CardBackPainter(),
                         ),
                       ),
                     ),
@@ -2726,11 +3331,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 },
                 child: Stack(
                   children: [
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 26,
-                      child: Container(height: 6, color: Colors.brown.shade300),
+                    Positioned.fill(
+                      child: CustomPaint(
+                          painter: JumpScenePainter(_t, _jumpSpeed)),
                     ),
                     Positioned(
                       left: size.width * 0.14,
@@ -2743,9 +3346,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                     Positioned(
                       left: _obstacleX * size.width,
-                      bottom: 30,
-                      child:
-                          const Text('🌵', style: TextStyle(fontSize: 54)),
+                      bottom: 28,
+                      child: SizedBox(
+                        width: 52,
+                        height: 72,
+                        child: CustomPaint(painter: CactusPainter()),
+                      ),
                     ),
                   ],
                 ),
@@ -2755,4 +3361,1506 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+
+
+// ============================================================
+// Part 5 — pressable wrapper + mini-game sprite painters.
+// All sprites are original vector art drawn in code.
+// ============================================================
+
+/// Scale-down press animation wrapper for glossy buttons/cards.
+class _Pressable extends StatefulWidget {
+  const _Pressable({required this.child, required this.onTap});
+  final Widget child;
+  final VoidCallback onTap;
+  @override
+  State<_Pressable> createState() => _PressableState();
+}
+
+class _PressableState extends State<_Pressable> {
+  bool _down = false;
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _down ? 0.88 : 1.0,
+        duration: const Duration(milliseconds: 110),
+        curve: Curves.easeOut,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+const List<List<Color>> _spritePalettes = [
+  [Color(0xFFFF8A65), Color(0xFFD84315)],
+  [Color(0xFF4FC3F7), Color(0xFF0277BD)],
+  [Color(0xFFFFD54F), Color(0xFFF9A825)],
+  [Color(0xFFBA68C8), Color(0xFF6A1B9A)],
+  [Color(0xFF81C784), Color(0xFF2E7D32)],
+];
+
+/// A glossy fish with tail, fins, stripes and a wiggle.
+class FishPainter extends CustomPainter {
+  FishPainter(this.kind, this.t);
+  final int kind;
+  final double t;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pal = _spritePalettes[kind % _spritePalettes.length];
+    final w = size.width, h = size.height;
+    final wig = math.sin(t * 9 + kind * 2) * 0.09;
+    canvas.save();
+    canvas.translate(w / 2, h / 2);
+    canvas.rotate(wig);
+    // tail
+    final tail = Path()
+      ..moveTo(-w * 0.18, 0)
+      ..quadraticBezierTo(-w * 0.52, -h * 0.34, -w * 0.46, -h * 0.05)
+      ..quadraticBezierTo(-w * 0.40, 0, -w * 0.46, h * 0.05)
+      ..quadraticBezierTo(-w * 0.52, h * 0.34, -w * 0.18, 0)
+      ..close();
+    canvas.drawPath(tail, Paint()..color = pal[1].withValues(alpha: 0.9));
+    // body
+    final body = Rect.fromCenter(
+        center: Offset(w * 0.06, 0), width: w * 0.78, height: h * 0.62);
+    canvas.drawOval(
+        body,
+        Paint()
+          ..shader = LinearGradient(
+            colors: [pal[0], pal[1]],
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+          ).createShader(body));
+    // belly shine
+    canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(w * 0.10, h * 0.13),
+            width: w * 0.55,
+            height: h * 0.30),
+        Paint()..color = Colors.white.withValues(alpha: 0.35));
+    // stripes
+    final stripe = Paint()
+      ..color = Colors.white.withValues(alpha: 0.5)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 3; i++) {
+      final x = -w * 0.08 + i * w * 0.14;
+      canvas.drawArc(
+          Rect.fromCenter(
+              center: Offset(x, 0), width: w * 0.22, height: h * 0.56),
+          -1.1,
+          2.2,
+          false,
+          stripe);
+    }
+    // dorsal + side fin
+    final fin = Path()
+      ..moveTo(-w * 0.05, -h * 0.26)
+      ..quadraticBezierTo(w * 0.08, -h * 0.52, w * 0.22, -h * 0.24)
+      ..close();
+    canvas.drawPath(fin, Paint()..color = pal[1].withValues(alpha: 0.85));
+    canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(w * 0.08, h * 0.10),
+            width: w * 0.26,
+            height: h * 0.16),
+        Paint()..color = pal[1].withValues(alpha: 0.75));
+    // eye + smile + gloss
+    canvas.drawCircle(Offset(w * 0.30, -h * 0.08), 5.2,
+        Paint()..color = Colors.white);
+    canvas.drawCircle(Offset(w * 0.31, -h * 0.08), 2.9,
+        Paint()..color = const Color(0xFF263238));
+    canvas.drawCircle(Offset(w * 0.33, -h * 0.12), 1.2,
+        Paint()..color = Colors.white);
+    canvas.drawArc(
+        Rect.fromCenter(
+            center: Offset(w * 0.36, h * 0.06),
+            width: w * 0.18,
+            height: h * 0.18),
+        0.4,
+        1.7,
+        false,
+        Paint()
+          ..color = pal[1]
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4
+          ..strokeCap = StrokeCap.round);
+    canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(w * 0.12, -h * 0.17),
+            width: w * 0.34,
+            height: h * 0.13),
+        Paint()..color = Colors.white.withValues(alpha: 0.45));
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(FishPainter old) => old.t != t || old.kind != kind;
+}
+
+/// A glossy balloon with knot and wavy string.
+class BalloonPainter extends CustomPainter {
+  BalloonPainter(this.kind, this.t);
+  final int kind;
+  final double t;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pal = _spritePalettes[kind % _spritePalettes.length];
+    final w = size.width, h = size.height;
+    final sway = math.sin(t * 2.6 + kind * 1.7) * 0.07;
+    canvas.save();
+    canvas.translate(w / 2, h * 0.36);
+    canvas.rotate(sway);
+    // string
+    final string = Path()..moveTo(0, h * 0.34);
+    for (var i = 1; i <= 4; i++) {
+      string.quadraticBezierTo(
+        (i.isOdd ? 7 : -7).toDouble(),
+        h * 0.34 + i * h * 0.13,
+        0,
+        h * 0.34 + (i + 0.5) * h * 0.13,
+      );
+    }
+    canvas.drawPath(
+        string,
+        Paint()
+          ..color = Colors.black45
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8);
+    // body
+    final body = Rect.fromCenter(
+        center: Offset.zero, width: w * 0.82, height: h * 0.66);
+    canvas.drawOval(
+        body,
+        Paint()
+          ..shader = RadialGradient(
+            center: const Alignment(-0.4, -0.45),
+            radius: 1.1,
+            colors: [Color.lerp(pal[0], Colors.white, 0.55)!, pal[0], pal[1]],
+            stops: const [0.0, 0.45, 1.0],
+          ).createShader(body));
+    // knot
+    final knot = Path()
+      ..moveTo(-6, h * 0.32)
+      ..lineTo(6, h * 0.32)
+      ..lineTo(0, h * 0.42)
+      ..close();
+    canvas.drawPath(knot, Paint()..color = pal[1]);
+    // gloss highlight
+    canvas.save();
+    canvas.translate(-w * 0.17, -h * 0.16);
+    canvas.rotate(-0.5);
+    canvas.drawOval(
+        Rect.fromCenter(center: Offset.zero, width: w * 0.24, height: h * 0.34),
+        Paint()..color = Colors.white.withValues(alpha: 0.55));
+    canvas.restore();
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(BalloonPainter old) => old.t != t || old.kind != kind;
+}
+
+/// A striped glossy ball (spins slowly with time).
+class BallPainter extends CustomPainter {
+  BallPainter(this.t);
+  final double t;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = size.width / 2 - 3;
+    final c = Offset(size.width / 2, size.height / 2);
+    final rect = Rect.fromCircle(center: c, radius: r);
+    canvas.save();
+    canvas.clipPath(Path()..addOval(rect));
+    canvas.drawRect(rect, Paint()..color = const Color(0xFFFF7043));
+    // curved stripes
+    final spin = (t * 0.7) % 1.0;
+    for (var i = -1; i < 4; i++) {
+      final x = c.dx - r + (i + spin) * r * 0.72;
+      canvas.drawOval(
+          Rect.fromCenter(center: Offset(x, c.dy), width: r * 0.42, height: r * 2.3),
+          Paint()
+            ..color = i.isEven
+                ? Colors.white.withValues(alpha: 0.9)
+                : const Color(0xFFFFCA28));
+    }
+    // shading + gloss
+    canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = RadialGradient(
+            center: const Alignment(-0.45, -0.5),
+            radius: 1.25,
+            colors: [
+              Colors.white.withValues(alpha: 0.35),
+              Colors.transparent,
+              Colors.black.withValues(alpha: 0.28),
+            ],
+            stops: const [0.0, 0.5, 1.0],
+          ).createShader(rect));
+    canvas.restore();
+    canvas.drawOval(
+        rect,
+        Paint()
+          ..color = Colors.black26
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(BallPainter old) => old.t != t;
+}
+
+/// Memory-card back: paw print on a patterned field.
+class CardBackPainter extends CustomPainter {
+  const CardBackPainter();
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    // dotted pattern
+    final dot = Paint()..color = Colors.white.withValues(alpha: 0.22);
+    for (var y = 0; y < 5; y++) {
+      for (var x = 0; x < 4; x++) {
+        canvas.drawCircle(
+            Offset(w * (0.16 + x * 0.23), h * (0.13 + y * 0.19)), 3.4, dot);
+      }
+    }
+    _paw(canvas, Offset(w / 2, h / 2), w * 0.30, Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(CardBackPainter old) => false;
+}
+
+void _paw(Canvas canvas, Offset c, double r, Color color) {
+  final paint = Paint()..color = color.withValues(alpha: 0.92);
+  canvas.drawOval(
+      Rect.fromCenter(
+          center: Offset(c.dx, c.dy + r * 0.32),
+          width: r * 1.25,
+          height: r * 0.95),
+      paint);
+  const toes = [
+    Offset(-0.62, -0.28),
+    Offset(-0.22, -0.52),
+    Offset(0.22, -0.52),
+    Offset(0.62, -0.28),
+  ];
+  for (final toe in toes) {
+    canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(c.dx + toe.dx * r, c.dy + toe.dy * r),
+            width: r * 0.42,
+            height: r * 0.56),
+        paint);
+  }
+}
+
+/// Memory-card faces drawn as little vector icons (no emoji art).
+class CardFacePainter extends CustomPainter {
+  CardFacePainter(this.kind);
+  final int kind;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final c = Offset(w / 2, h / 2);
+    final r = math.min(w, h) * 0.30;
+    switch (kind % 6) {
+      case 0: // fish
+        FishPainter(1, 0).paint(
+            canvas, Size(w * 0.92, h * 0.92));
+        break;
+      case 1: // balloon
+        BalloonPainter(0, 0).paint(
+            canvas, Size(w * 0.92, h * 0.92));
+        break;
+      case 2: // star
+        final star = Path();
+        for (var i = 0; i < 10; i++) {
+          final ang = -math.pi / 2 + i * math.pi / 5;
+          final rad = i.isEven ? r * 1.25 : r * 0.55;
+          final p = Offset(c.dx + math.cos(ang) * rad, c.dy + math.sin(ang) * rad);
+          if (i == 0) {
+            star.moveTo(p.dx, p.dy);
+          } else {
+            star.lineTo(p.dx, p.dy);
+          }
+        }
+        star.close();
+        canvas.drawPath(
+            star,
+            Paint()
+              ..shader = LinearGradient(
+                colors: [Colors.amber.shade300, Colors.orange.shade600],
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+              ).createShader(Rect.fromCircle(center: c, radius: r * 1.3)));
+        canvas.drawPath(
+            star,
+            Paint()
+              ..color = Colors.orange.shade800
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2.4
+              ..strokeJoin = StrokeJoin.round);
+        break;
+      case 3: // cake slice
+        final cake = Path()
+          ..moveTo(c.dx - r, c.dy + r * 0.75)
+          ..lineTo(c.dx + r, c.dy + r * 0.75)
+          ..lineTo(c.dx + r, c.dy - r * 0.25)
+          ..lineTo(c.dx - r, c.dy - r * 0.75)
+          ..close();
+        canvas.drawPath(cake, Paint()..color = const Color(0xFFFFCC80));
+        final icing = Path()
+          ..moveTo(c.dx - r, c.dy - r * 0.75)
+          ..lineTo(c.dx + r, c.dy - r * 0.25)
+          ..lineTo(c.dx + r, c.dy + r * 0.02)
+          ..quadraticBezierTo(c.dx + r * 0.4, c.dy - r * 0.35, c.dx,
+              c.dy - r * 0.05)
+          ..quadraticBezierTo(
+              c.dx - r * 0.5, c.dy - r * 0.55, c.dx - r, c.dy - r * 0.42)
+          ..close();
+        canvas.drawPath(icing, Paint()..color = Colors.pink.shade300);
+        canvas.drawCircle(Offset(c.dx + r * 0.25, c.dy - r * 0.62), r * 0.24,
+            Paint()..color = Colors.red.shade500);
+        canvas.drawCircle(Offset(c.dx + r * 0.17, c.dy - r * 0.70), r * 0.08,
+            Paint()..color = Colors.white.withValues(alpha: 0.8));
+        break;
+      case 4: // rainbow
+        const cols = [
+          Color(0xFFEF5350),
+          Color(0xFFFFA726),
+          Color(0xFFFFEE58),
+          Color(0xFF66BB6A),
+          Color(0xFF42A5F5),
+        ];
+        for (var i = 0; i < cols.length; i++) {
+          canvas.drawArc(
+              Rect.fromCircle(center: Offset(c.dx, c.dy + r * 0.55),
+                  radius: r * (1.25 - i * 0.19)),
+              math.pi,
+              math.pi,
+              false,
+              Paint()
+                ..color = cols[i]
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = r * 0.19);
+        }
+        final cloud = Paint()..color = Colors.white;
+        canvas.drawCircle(Offset(c.dx - r * 1.05, c.dy + r * 0.55), r * 0.34, cloud);
+        canvas.drawCircle(Offset(c.dx + r * 1.05, c.dy + r * 0.55), r * 0.34, cloud);
+        break;
+      default: // paw
+        _paw(canvas, c, r * 1.05, Colors.deepOrange.shade400);
+        break;
+    }
+  }
+
+  @override
+  bool shouldRepaint(CardFacePainter old) => old.kind != kind;
+}
+
+/// A friendly cactus obstacle with flower.
+class CactusPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final green = Paint()
+      ..shader = LinearGradient(
+        colors: [Colors.green.shade400, Colors.green.shade800],
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+      ).createShader(Offset.zero & size);
+    RRect rr(double x, double y, double ww, double hh) => RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, y, ww, hh), Radius.circular(ww / 2));
+    canvas.drawRRect(rr(w * 0.36, h * 0.06, w * 0.28, h * 0.94), green);
+    canvas.drawRRect(rr(w * 0.06, h * 0.34, w * 0.20, h * 0.34), green);
+    canvas.drawRRect(rr(w * 0.06, h * 0.56, w * 0.38, h * 0.16), green);
+    canvas.drawRRect(rr(w * 0.74, h * 0.24, w * 0.20, h * 0.36), green);
+    canvas.drawRRect(rr(w * 0.56, h * 0.48, w * 0.38, h * 0.16), green);
+    // ribs + spines
+    final rib = Paint()
+      ..color = Colors.white.withValues(alpha: 0.28)
+      ..strokeWidth = 2;
+    canvas.drawLine(Offset(w * 0.46, h * 0.14), Offset(w * 0.46, h * 0.94), rib);
+    canvas.drawLine(Offset(w * 0.56, h * 0.14), Offset(w * 0.56, h * 0.94), rib);
+    // flower
+    for (var i = 0; i < 5; i++) {
+      final ang = i * math.pi * 2 / 5;
+      canvas.drawCircle(
+          Offset(w * 0.5 + math.cos(ang) * 6, h * 0.05 + math.sin(ang) * 6),
+          5.5,
+          Paint()..color = Colors.pink.shade300);
+    }
+    canvas.drawCircle(Offset(w * 0.5, h * 0.05), 4,
+        Paint()..color = Colors.amber.shade400);
+  }
+
+  @override
+  bool shouldRepaint(CactusPainter old) => false;
+}
+
+/// Endless-jump parallax backdrop: sun, clouds, two hill layers,
+/// scrolling ground with tufts. Scroll speed follows game speed.
+class JumpScenePainter extends CustomPainter {
+  JumpScenePainter(this.t, this.speed);
+  final double t;
+  final double speed;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final groundY = h - 30;
+    // sun with glow
+    canvas.drawCircle(Offset(w * 0.84, h * 0.16), 42,
+        Paint()..color = Colors.amber.withValues(alpha: 0.30));
+    canvas.drawCircle(Offset(w * 0.84, h * 0.16), 27,
+        Paint()..color = Colors.amber.shade400);
+    // clouds (slow parallax)
+    final cloudPaint = Paint()..color = Colors.white.withValues(alpha: 0.9);
+    for (var i = 0; i < 4; i++) {
+      final cx = ((i * 0.34 - (t * speed * 0.045) % 1.36) % 1.36 - 0.18) * w;
+      final cy = h * (0.10 + (i % 2) * 0.10);
+      canvas.drawCircle(Offset(cx, cy), 17, cloudPaint);
+      canvas.drawCircle(Offset(cx + 19, cy + 3), 13, cloudPaint);
+      canvas.drawCircle(Offset(cx - 19, cy + 4), 12, cloudPaint);
+    }
+    // far hills
+    void hills(double par, double base, double amp, Color color) {
+      final path = Path()..moveTo(0, groundY);
+      for (var x = 0.0; x <= w; x += 14) {
+        final y = groundY -
+            base -
+            amp * (0.5 + 0.5 * math.sin((x / w) * 6.2 + t * speed * par));
+        path.lineTo(x, y);
+      }
+      path
+        ..lineTo(w, groundY)
+        ..close();
+      canvas.drawPath(path, Paint()..color = color);
+    }
+
+    hills(0.55, h * 0.16, h * 0.10, Colors.green.shade200);
+    hills(1.15, h * 0.05, h * 0.07, Colors.green.shade300);
+    // ground
+    canvas.drawRect(
+        Rect.fromLTWH(0, groundY, w, h - groundY),
+        Paint()
+          ..shader = LinearGradient(
+            colors: [Colors.brown.shade300, Colors.brown.shade500],
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+          ).createShader(Rect.fromLTWH(0, groundY, w, h - groundY)));
+    canvas.drawRect(Rect.fromLTWH(0, groundY, w, 5),
+        Paint()..color = Colors.green.shade500);
+    // scrolling stones + grass tufts (fast parallax)
+    final off = (t * speed * 260) % 72;
+    for (var x = -off; x < w; x += 72) {
+      canvas.drawOval(
+          Rect.fromCenter(
+              center: Offset(x + 18, groundY + 15), width: 17, height: 7),
+          Paint()..color = Colors.brown.shade200.withValues(alpha: 0.8));
+      final tuft = Paint()
+        ..color = Colors.green.shade600
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round;
+      for (var b = -1; b <= 1; b++) {
+        canvas.drawLine(Offset(x + 48, groundY + 4),
+            Offset(x + 48 + b * 5, groundY - 8), tuft);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(JumpScenePainter old) => old.t != t || old.speed != speed;
+}
+
+// ============================================================
+// Part 3 — room scene painter: proper illustrated rooms with
+// wall texture, wainscot, perspective plank floor, window light,
+// furniture silhouettes and decoration-variant support.
+// ============================================================
+class RoomPainter extends CustomPainter {
+  RoomPainter({
+    required this.room,
+    required this.wall,
+    required this.floor,
+    required this.lampOn,
+    required this.bed,
+    required this.lamp,
+    required this.plant,
+    required this.catX,
+    required this.t,
+  });
+
+  final Room room;
+  final List<Color> wall;
+  final Color floor;
+  final bool lampOn;
+  final int bed;
+  final int lamp;
+  final int plant; // -1 none
+  final double catX; // -1..1 walk offset, for the contact shadow
+  final double t;
+
+  Paint _p(Color c, [double a = 1]) =>
+      Paint()..color = c.withValues(alpha: a);
+  Paint _stroke(Color c, double w, [double a = 1]) => Paint()
+    ..color = c.withValues(alpha: a)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = w;
+
+  Color _shade(Color c, double f) {
+    // f<1 darker, f>1 lighter (toward white)
+    if (f <= 1) {
+      return Color.fromARGB(255, (c.r * 255 * f).round(),
+          (c.g * 255 * f).round(), (c.b * 255 * f).round());
+    }
+    final k = (f - 1).clamp(0.0, 1.0);
+    return Color.fromARGB(
+        255,
+        (c.r * 255 + (255 - c.r * 255) * k).round(),
+        (c.g * 255 + (255 - c.g * 255) * k).round(),
+        (c.b * 255 + (255 - c.b * 255) * k).round());
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    if (room == Room.garden || room == Room.playground) {
+      _outdoor(canvas, w, h);
+    } else {
+      _indoor(canvas, w, h);
+    }
+  }
+
+  // ---------------------------------------------------------- indoor
+  void _indoor(Canvas canvas, double w, double h) {
+    final horizon = h * 0.80;
+    // Wall gradient + subtle vertical stripe texture.
+    final wallRect = Rect.fromLTWH(0, 0, w, horizon);
+    canvas.drawRect(
+        wallRect,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: wall,
+          ).createShader(wallRect));
+    final stripe = _p(Colors.white, 0.05);
+    for (var x = 0.0; x < w; x += 34) {
+      canvas.drawRect(Rect.fromLTWH(x, 0, 15, horizon), stripe);
+    }
+    // Wainscot (lower wall panel) + chair rail.
+    final wainsTop = h * 0.60;
+    canvas.drawRect(Rect.fromLTWH(0, wainsTop, w, horizon - wainsTop),
+        _p(_shade(wall[0], 0.88), 0.55));
+    for (var x = 18.0; x < w - 40; x += 86) {
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(
+              Rect.fromLTWH(x, wainsTop + 14, 62, horizon - wainsTop - 30),
+              const Radius.circular(6)),
+          _stroke(_shade(wall[0], 0.72), 2, 0.5));
+    }
+    canvas.drawRect(Rect.fromLTWH(0, wainsTop - 4, w, 7),
+        _p(_shade(wall[0], 1.25), 0.9));
+    // Skirting board.
+    canvas.drawRect(
+        Rect.fromLTWH(0, horizon - 12, w, 12), _p(const Color(0xFFF5EFE6)));
+    canvas.drawRect(
+        Rect.fromLTWH(0, horizon - 12, w, 2), _p(Colors.black, 0.12));
+
+    _floor(canvas, w, h, horizon);
+    _rug(canvas, w, h);
+
+    switch (room) {
+      case Room.living:
+        _window(canvas, w * 0.60, h * 0.13, w * 0.34, h * 0.34, true);
+        _picture(canvas, w * 0.06, h * 0.15, w * 0.20, h * 0.15, 0);
+        _picture(canvas, w * 0.30, h * 0.19, w * 0.15, h * 0.11, 1);
+        _sofa(canvas, w, h);
+        _hangingLamp(canvas, w * 0.5, h);
+      case Room.kitchen:
+        _kitchen(canvas, w, h);
+      case Room.bathroom:
+        _bathroom(canvas, w, h, horizon);
+      case Room.bedroom:
+        _window(canvas, w * 0.06, h * 0.12, w * 0.32, h * 0.32, lampOn);
+        _bed(canvas, w, h);
+        _nightstand(canvas, w, h);
+      case Room.wardrobe:
+        _wardrobe(canvas, w, h);
+      case Room.decorate:
+        _picture(canvas, w * 0.08, h * 0.14, w * 0.22, h * 0.16, 2);
+        _picture(canvas, w * 0.68, h * 0.14, w * 0.22, h * 0.16, 0);
+        _shelf(canvas, w, h);
+        _hangingLamp(canvas, w * 0.5, h);
+      default:
+        _window(canvas, w * 0.62, h * 0.13, w * 0.30, h * 0.30, true);
+    }
+    if (plant >= 0 && room != Room.bathroom) {
+      _plant(canvas, w * 0.09, horizon + h * 0.045, w * 0.16);
+    }
+    _catShadow(canvas, w, h);
+  }
+
+  void _floor(Canvas canvas, double w, double h, double horizon) {
+    final rect = Rect.fromLTWH(0, horizon, w, h - horizon);
+    canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [_shade(floor, 1.12), _shade(floor, 0.78)],
+          ).createShader(rect));
+    // Perspective planks: horizontal seams widen toward viewer,
+    // vertical seams converge toward a vanishing point.
+    final seam = _stroke(Colors.black, 1.6, 0.16);
+    var y = horizon + 8;
+    var gap = 9.0;
+    while (y < h) {
+      canvas.drawLine(Offset(0, y), Offset(w, y), seam);
+      y += gap;
+      gap *= 1.45;
+    }
+    final vx = w * 0.5;
+    for (var i = -6; i <= 6; i++) {
+      canvas.drawLine(Offset(vx + i * w * 0.045, horizon),
+          Offset(vx + i * w * 0.30, h), seam);
+    }
+    // Wood grain hints.
+    final grain = _stroke(Colors.black, 1, 0.05);
+    final rnd = math.Random(7);
+    for (var i = 0; i < 26; i++) {
+      final gy = horizon + rnd.nextDouble() * (h - horizon);
+      final gx = rnd.nextDouble() * w;
+      canvas.drawLine(Offset(gx, gy), Offset(gx + 26 + rnd.nextDouble() * 40, gy), grain);
+    }
+    // Gloss sheen.
+    final sheen = Path()
+      ..moveTo(w * 0.18, h)
+      ..lineTo(w * 0.52, horizon)
+      ..lineTo(w * 0.72, horizon)
+      ..lineTo(w * 0.58, h)
+      ..close();
+    canvas.drawPath(sheen, _p(Colors.white, 0.10));
+  }
+
+  void _rug(Canvas canvas, double w, double h) {
+    final c = Offset(w * 0.5, h * 0.905);
+    final rw = w * 0.86, rh = h * 0.115;
+    canvas.drawOval(
+        Rect.fromCenter(center: c, width: rw, height: rh),
+        _p(const Color(0xFFB8546E), 0.9));
+    canvas.drawOval(
+        Rect.fromCenter(center: c, width: rw * 0.88, height: rh * 0.82),
+        _p(const Color(0xFFD97B93), 0.9));
+    canvas.drawOval(
+        Rect.fromCenter(center: c, width: rw * 0.72, height: rh * 0.62),
+        _stroke(const Color(0xFFF6D8A8), 3, 0.85));
+    // Diamond pattern dots.
+    final dot = _p(const Color(0xFFF6D8A8), 0.8);
+    for (var i = -3; i <= 3; i++) {
+      canvas.drawCircle(Offset(c.dx + i * rw * 0.11, c.dy), 3.2, dot);
+    }
+  }
+
+  void _catShadow(Canvas canvas, double w, double h) {
+    final c = Offset(w * 0.5 + catX * w * 0.16, h * 0.885);
+    canvas.drawOval(Rect.fromCenter(center: c, width: w * 0.52, height: h * 0.045),
+        _p(Colors.black, 0.20));
+    canvas.drawOval(Rect.fromCenter(center: c, width: w * 0.36, height: h * 0.032),
+        _p(Colors.black, 0.16));
+  }
+
+  void _window(Canvas canvas, double x, double y, double ww, double hh,
+      bool daylight) {
+    final frame = RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, y, ww, hh), const Radius.circular(10));
+    canvas.drawRRect(frame, _p(const Color(0xFF8D6E63)));
+    final inner = Rect.fromLTWH(x + 8, y + 8, ww - 16, hh - 16);
+    canvas.drawRect(
+        inner,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: daylight
+                ? [const Color(0xFF8ED8FF), const Color(0xFFE8F9FF)]
+                : [const Color(0xFF141C4E), const Color(0xFF2A3670)],
+          ).createShader(inner));
+    canvas.save();
+    canvas.clipRect(inner);
+    if (daylight) {
+      // Sun + hills + cloud.
+      canvas.drawCircle(Offset(x + ww * 0.72, y + hh * 0.30), ww * 0.13,
+          _p(const Color(0xFFFFE082), 0.55));
+      canvas.drawCircle(Offset(x + ww * 0.72, y + hh * 0.30), ww * 0.09,
+          _p(const Color(0xFFFFD54F)));
+      final hill = Path()
+        ..moveTo(inner.left, inner.bottom)
+        ..quadraticBezierTo(x + ww * 0.3, y + hh * 0.62, x + ww * 0.55,
+            inner.bottom)
+        ..close();
+      canvas.drawPath(hill, _p(const Color(0xFF7FC97F)));
+      final hill2 = Path()
+        ..moveTo(x + ww * 0.4, inner.bottom)
+        ..quadraticBezierTo(x + ww * 0.75, y + hh * 0.7, inner.right,
+            inner.bottom)
+        ..close();
+      canvas.drawPath(hill2, _p(const Color(0xFF5FB873)));
+      _cloud(canvas, x + ww * 0.3, y + hh * 0.26, ww * 0.16, 0.95);
+    } else {
+      // Moon + stars.
+      canvas.drawCircle(Offset(x + ww * 0.7, y + hh * 0.3), ww * 0.11,
+          _p(const Color(0xFFFFF3C4)));
+      canvas.drawCircle(Offset(x + ww * 0.76, y + hh * 0.26), ww * 0.09,
+          _p(const Color(0xFF1B2458)));
+      final rnd = math.Random(3);
+      for (var i = 0; i < 22; i++) {
+        canvas.drawCircle(
+            Offset(inner.left + rnd.nextDouble() * inner.width,
+                inner.top + rnd.nextDouble() * inner.height * 0.8),
+            1.6,
+            _p(Colors.white, 0.85));
+      }
+    }
+    canvas.restore();
+    // Mullions + sill.
+    canvas.drawRect(Rect.fromLTWH(x + ww / 2 - 3, y + 6, 6, hh - 12),
+        _p(const Color(0xFF8D6E63)));
+    canvas.drawRect(Rect.fromLTWH(x + 6, y + hh / 2 - 3, ww - 12, 6),
+        _p(const Color(0xFF8D6E63)));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x - 6, y + hh, ww + 12, 10),
+            const Radius.circular(4)),
+        _p(const Color(0xFFA1887F)));
+    // Curtains with folds.
+    for (final side in [0, 1]) {
+      final cx = side == 0 ? x - ww * 0.04 : x + ww * 0.86;
+      final cw = ww * 0.18;
+      final path = Path()
+        ..moveTo(cx, y - 8)
+        ..lineTo(cx + cw, y - 8)
+        ..quadraticBezierTo(
+            cx + cw * 0.7, y + hh * 0.55, cx + cw * 0.45, y + hh + 6)
+        ..lineTo(cx + cw * 0.1, y + hh + 6)
+        ..quadraticBezierTo(cx + cw * 0.25, y + hh * 0.5, cx, y - 8)
+        ..close();
+      canvas.drawPath(path, _p(const Color(0xFFE5739B), 0.95));
+      for (var i = 1; i <= 2; i++) {
+        canvas.drawLine(Offset(cx + cw * i / 3, y),
+            Offset(cx + cw * i / 3.4, y + hh), _stroke(Colors.black, 2, 0.10));
+      }
+    }
+    canvas.drawRect(Rect.fromLTWH(x - ww * 0.08, y - 14, ww * 1.16, 6),
+        _p(const Color(0xFF6D4C41)));
+  }
+
+  void _cloud(Canvas canvas, double x, double y, double r, double a) {
+    final p = _p(Colors.white, a);
+    canvas.drawCircle(Offset(x, y), r * 0.62, p);
+    canvas.drawCircle(Offset(x + r * 0.7, y + r * 0.12), r * 0.48, p);
+    canvas.drawCircle(Offset(x - r * 0.7, y + r * 0.14), r * 0.44, p);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x - r * 1.05, y, r * 2.1, r * 0.55),
+            Radius.circular(r * 0.3)),
+        p);
+  }
+
+  void _picture(Canvas canvas, double x, double y, double ww, double hh,
+      int kind) {
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, y, ww, hh), const Radius.circular(6)),
+        _p(const Color(0xFF6D4C41)));
+    final inner = Rect.fromLTWH(x + 7, y + 7, ww - 14, hh - 14);
+    canvas.drawRect(inner, _p(const Color(0xFFFFF8E7)));
+    canvas.save();
+    canvas.clipRect(inner);
+    if (kind == 0) {
+      // Fish picture.
+      final c = inner.center;
+      canvas.drawOval(
+          Rect.fromCenter(center: c, width: ww * 0.5, height: hh * 0.42),
+          _p(const Color(0xFFFF9F43)));
+      final tail = Path()
+        ..moveTo(c.dx + ww * 0.22, c.dy)
+        ..lineTo(c.dx + ww * 0.4, c.dy - hh * 0.24)
+        ..lineTo(c.dx + ww * 0.4, c.dy + hh * 0.24)
+        ..close();
+      canvas.drawPath(tail, _p(const Color(0xFFF2784B)));
+      canvas.drawCircle(
+          Offset(c.dx - ww * 0.14, c.dy - hh * 0.05), 3.4, _p(Colors.black87));
+    } else if (kind == 1) {
+      // Rainbow.
+      final cols = [
+        const Color(0xFFEF5350),
+        const Color(0xFFFFCA28),
+        const Color(0xFF66BB6A),
+        const Color(0xFF42A5F5)
+      ];
+      for (var i = 0; i < cols.length; i++) {
+        canvas.drawArc(
+            Rect.fromCenter(
+                center: Offset(inner.center.dx, inner.bottom),
+                width: ww * (0.85 - i * 0.16),
+                height: hh * (1.5 - i * 0.3)),
+            math.pi,
+            math.pi,
+            false,
+            _stroke(cols[i], 5));
+      }
+    } else {
+      // Paw print.
+      final c = inner.center;
+      canvas.drawOval(
+          Rect.fromCenter(
+              center: Offset(c.dx, c.dy + hh * 0.12),
+              width: ww * 0.34,
+              height: hh * 0.3),
+          _p(const Color(0xFFB07CC6)));
+      for (var i = 0; i < 4; i++) {
+        canvas.drawOval(
+            Rect.fromCenter(
+                center: Offset(
+                    c.dx + (i - 1.5) * ww * 0.17, c.dy - hh * 0.2),
+                width: ww * 0.13,
+                height: hh * 0.18),
+            _p(const Color(0xFFB07CC6)));
+      }
+    }
+    canvas.restore();
+  }
+
+  void _hangingLamp(Canvas canvas, double cx, double h) {
+    canvas.drawLine(Offset(cx, 0), Offset(cx, h * 0.085),
+        _stroke(const Color(0xFF5D4037), 3));
+    // Warm glow.
+    canvas.drawCircle(Offset(cx, h * 0.135), h * 0.085,
+        _p(const Color(0xFFFFE9A8), 0.30));
+    canvas.drawCircle(Offset(cx, h * 0.135), h * 0.05,
+        _p(const Color(0xFFFFE9A8), 0.35));
+    final shade = Path()
+      ..moveTo(cx - 34, h * 0.145)
+      ..lineTo(cx - 14, h * 0.085)
+      ..lineTo(cx + 14, h * 0.085)
+      ..lineTo(cx + 34, h * 0.145)
+      ..close();
+    canvas.drawPath(shade, _p(const Color(0xFFFFB74D)));
+    canvas.drawCircle(
+        Offset(cx, h * 0.15), 9, _p(const Color(0xFFFFF3C4)));
+  }
+
+  void _sofa(Canvas canvas, double w, double h) {
+    final x = -w * 0.06, y = h * 0.585, sw = w * 0.46, sh = h * 0.20;
+    final body = _p(const Color(0xFF7E9CC4));
+    final dark = _p(const Color(0xFF6889B3));
+    // Back + seat + arms + cushions + legs.
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, y, sw, sh * 0.72), const Radius.circular(26)),
+        body);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x + sw * 0.08, y + sh * 0.10,
+            sw * 0.38, sh * 0.5), const Radius.circular(18)),
+        dark);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x + sw * 0.52, y + sh * 0.10,
+            sw * 0.38, sh * 0.5), const Radius.circular(18)),
+        dark);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x + sw * 0.04, y + sh * 0.55,
+            sw * 0.92, sh * 0.34), const Radius.circular(16)),
+        _p(const Color(0xFF8FAFD6)));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x - 6, y + sh * 0.32, sw * 0.16,
+            sh * 0.62), const Radius.circular(20)),
+        body);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x + sw * 0.86, y + sh * 0.32, sw * 0.16, sh * 0.62),
+            const Radius.circular(20)),
+        body);
+    // Throw pillow.
+    canvas.save();
+    canvas.translate(x + sw * 0.72, y + sh * 0.52);
+    canvas.rotate(0.18);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromCenter(center: Offset.zero, width: 44, height: 40),
+            const Radius.circular(12)),
+        _p(const Color(0xFFFFD166)));
+    canvas.restore();
+    for (final lx in [x + 18, x + sw - 26]) {
+      canvas.drawRect(
+          Rect.fromLTWH(lx, y + sh * 0.92, 9, h * 0.025),
+          _p(const Color(0xFF5D4037)));
+    }
+  }
+
+  void _plant(Canvas canvas, double cx, double groundY, double s) {
+    // Pot.
+    final pot = Path()
+      ..moveTo(cx - s * 0.26, groundY - s * 0.42)
+      ..lineTo(cx + s * 0.26, groundY - s * 0.42)
+      ..lineTo(cx + s * 0.18, groundY)
+      ..lineTo(cx - s * 0.18, groundY)
+      ..close();
+    canvas.drawPath(pot, _p(const Color(0xFFC96F4A)));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(cx - s * 0.3, groundY - s * 0.52, s * 0.6, s * 0.14),
+            const Radius.circular(5)),
+        _p(const Color(0xFFB45A36)));
+    final topY = groundY - s * 0.5;
+    if (plant == 1) {
+      // Sunflower.
+      canvas.drawLine(Offset(cx, topY), Offset(cx, topY - s * 0.85),
+          _stroke(const Color(0xFF3E8E4F), 5));
+      _leaf(canvas, cx, topY - s * 0.4, s * 0.34, -0.7);
+      _leaf(canvas, cx, topY - s * 0.55, s * 0.3, 0.7);
+      final c = Offset(cx, topY - s * 1.0);
+      for (var i = 0; i < 12; i++) {
+        final a = i * math.pi / 6;
+        canvas.drawOval(
+            Rect.fromCenter(
+                center: c + Offset(math.cos(a) * s * 0.24, math.sin(a) * s * 0.24),
+                width: s * 0.3,
+                height: s * 0.15),
+            _p(const Color(0xFFFFC93C)));
+      }
+      canvas.drawCircle(c, s * 0.2, _p(const Color(0xFF7A4A21)));
+      canvas.drawCircle(c, s * 0.13, _p(const Color(0xFF96602C)));
+    } else if (plant == 2) {
+      // Palm fronds.
+      canvas.drawLine(Offset(cx, topY), Offset(cx, topY - s * 0.7),
+          _stroke(const Color(0xFF8A6A45), 7));
+      for (var i = 0; i < 7; i++) {
+        final a = -math.pi * 0.92 + i * math.pi * 0.14;
+        final end = Offset(cx + math.cos(a) * s * 0.85,
+            topY - s * 0.7 + math.sin(a) * s * 0.55 + s * 0.22);
+        final path = Path()
+          ..moveTo(cx, topY - s * 0.7)
+          ..quadraticBezierTo(cx + math.cos(a) * s * 0.55,
+              topY - s * 0.7 + math.sin(a) * s * 0.6, end.dx, end.dy);
+        canvas.drawPath(path, _stroke(const Color(0xFF3FA45B), 6));
+      }
+    } else {
+      // Leafy houseplant.
+      for (var i = 0; i < 9; i++) {
+        final a = -math.pi / 2 + (i - 4) * 0.34;
+        _leaf(canvas, cx, topY, s * (0.55 + (i % 3) * 0.14), a + math.pi / 2 );
+      }
+    }
+  }
+
+  void _leaf(Canvas canvas, double x, double y, double len, double angle,
+      ) {
+    canvas.save();
+    canvas.translate(x, y);
+    canvas.rotate(angle);
+    final path = Path()
+      ..moveTo(0, 0)
+      ..quadraticBezierTo(len * 0.32, -len * 0.45, 0, -len)
+      ..quadraticBezierTo(-len * 0.32, -len * 0.45, 0, 0)
+      ..close();
+    canvas.drawPath(path, _p(const Color(0xFF43A85E), 0.95));
+    canvas.drawLine(Offset.zero, Offset(0, -len * 0.92),
+        _stroke(const Color(0xFF2E7D43), 1.6, 0.7));
+    canvas.restore();
+  }
+
+  void _kitchen(Canvas canvas, double w, double h) {
+    _window(canvas, w * 0.34, h * 0.11, w * 0.32, h * 0.27, true);
+    // Upper cabinets.
+    for (final cx in [w * 0.03, w * 0.72]) {
+      final cw = w * 0.25, cy = h * 0.10, ch = h * 0.20;
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(
+              Rect.fromLTWH(cx, cy, cw, ch), const Radius.circular(8)),
+          _p(const Color(0xFFA8C3A0)));
+      canvas.drawLine(Offset(cx + cw / 2, cy + 6),
+          Offset(cx + cw / 2, cy + ch - 6), _stroke(Colors.black, 2, 0.15));
+      for (final hx in [cx + cw / 2 - 14, cx + cw / 2 + 6]) {
+        canvas.drawRRect(
+            RRect.fromRectAndRadius(
+                Rect.fromLTWH(hx, cy + ch - 26, 8, 16),
+                const Radius.circular(4)),
+            _p(const Color(0xFF6D4C41)));
+      }
+    }
+    // Counter + lower cabinets (left) and fridge (right).
+    final counterY = h * 0.56;
+    canvas.drawRect(Rect.fromLTWH(0, counterY, w * 0.68, 12),
+        _p(const Color(0xFF8D6E63)));
+    canvas.drawRect(Rect.fromLTWH(0, counterY + 12, w * 0.68, h * 0.80 - counterY),
+        _p(const Color(0xFFBCD3B4)));
+    for (var i = 0; i < 3; i++) {
+      final dx = w * 0.03 + i * w * 0.215;
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(
+              Rect.fromLTWH(dx, counterY + 26, w * 0.185, h * 0.16),
+              const Radius.circular(6)),
+          _stroke(Colors.black, 2, 0.14));
+      canvas.drawCircle(
+          Offset(dx + w * 0.155, counterY + 44), 4, _p(const Color(0xFF6D4C41)));
+    }
+    // Kettle + fruit bowl on counter.
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(w * 0.08, counterY - 34, 40, 34),
+            const Radius.circular(10)),
+        _p(const Color(0xFF90A4AE)));
+    canvas.drawArc(
+        Rect.fromLTWH(w * 0.08 + 4, counterY - 52, 32, 26),
+        math.pi,
+        math.pi,
+        false,
+        _stroke(const Color(0xFF607D8B), 4));
+    canvas.drawArc(
+        Rect.fromLTWH(w * 0.42, counterY - 22, 74, 34), 0, math.pi, false,
+        _p(const Color(0xFFE57373)));
+    for (var i = 0; i < 4; i++) {
+      canvas.drawCircle(
+          Offset(w * 0.42 + 14 + i * 16, counterY - 20 - (i % 2) * 8), 9,
+          _p([
+            const Color(0xFFFF7043),
+            const Color(0xFFFFCA28),
+            const Color(0xFFEF5350),
+            const Color(0xFF9CCC65)
+          ][i]));
+    }
+    // Fridge with handles + magnets.
+    final fx = w * 0.74, fy = h * 0.34, fw = w * 0.23, fh = h * 0.46;
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(fx, fy, fw, fh), const Radius.circular(14)),
+        _p(const Color(0xFFECEFF1)));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(fx, fy, fw, fh), const Radius.circular(14)),
+        _stroke(Colors.black, 2, 0.12));
+    canvas.drawLine(Offset(fx + 6, fy + fh * 0.34),
+        Offset(fx + fw - 6, fy + fh * 0.34), _stroke(Colors.black, 2, 0.14));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(fx + fw - 16, fy + fh * 0.38, 6, fh * 0.2),
+            const Radius.circular(3)),
+        _p(const Color(0xFF90A4AE)));
+    final magCols = [
+      const Color(0xFFEF5350),
+      const Color(0xFFFFCA28),
+      const Color(0xFF42A5F5),
+      const Color(0xFF66BB6A)
+    ];
+    for (var i = 0; i < 4; i++) {
+      canvas.drawCircle(
+          Offset(fx + 20 + (i % 2) * 26, fy + 26 + (i ~/ 2) * 30), 6,
+          _p(magCols[i]));
+    }
+  }
+
+  void _bathroom(Canvas canvas, double w, double h, double horizon) {
+    // Wall tiles.
+    final tile = _stroke(const Color(0xFF7FB8C4), 1.6, 0.45);
+    for (var x = 0.0; x <= w; x += 52) {
+      canvas.drawLine(Offset(x, 0), Offset(x, horizon), tile);
+    }
+    for (var y = 0.0; y <= horizon; y += 52) {
+      canvas.drawLine(Offset(0, y), Offset(w, y), tile);
+    }
+    // Mirror with shine.
+    final mx = w * 0.06, my = h * 0.12, mw = w * 0.30, mh = h * 0.30;
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(mx, my, mw, mh), const Radius.circular(16)),
+        _p(const Color(0xFF8D6E63)));
+    final glass = Rect.fromLTWH(mx + 8, my + 8, mw - 16, mh - 16);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(glass, const Radius.circular(12)),
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFFDFF6FB), Color(0xFFA8DCE8)],
+          ).createShader(glass));
+    final shine = Path()
+      ..moveTo(glass.left + glass.width * 0.15, glass.bottom)
+      ..lineTo(glass.left + glass.width * 0.55, glass.top)
+      ..lineTo(glass.left + glass.width * 0.75, glass.top)
+      ..lineTo(glass.left + glass.width * 0.35, glass.bottom)
+      ..close();
+    canvas.drawPath(shine, _p(Colors.white, 0.35));
+    // Sink under mirror.
+    canvas.drawRect(Rect.fromLTWH(mx + 6, my + mh + 16, mw - 12, 14),
+        _p(Colors.white));
+    canvas.drawRect(
+        Rect.fromLTWH(mx + mw / 2 - 16, my + mh + 30, 32, h * 0.10),
+        _p(const Color(0xFFE3EEF2)));
+    // Shower head top-right with droplets.
+    final sx = w * 0.84;
+    canvas.drawLine(Offset(sx, h * 0.06), Offset(sx, h * 0.16),
+        _stroke(const Color(0xFF90A4AE), 7));
+    final head = Path()
+      ..moveTo(sx - 30, h * 0.20)
+      ..quadraticBezierTo(sx, h * 0.13, sx + 30, h * 0.20)
+      ..close();
+    canvas.drawPath(head, _p(const Color(0xFFB0BEC5)));
+    final drop = _stroke(const Color(0xFF7FD4F2), 2.4, 0.75);
+    final rnd = math.Random(11);
+    for (var i = 0; i < 16; i++) {
+      final dx = sx - 28 + rnd.nextDouble() * 56;
+      final dy = h * 0.23 + ((rnd.nextDouble() + t * 0.7) % 1) * h * 0.2;
+      canvas.drawLine(Offset(dx, dy), Offset(dx - 2, dy + 13), drop);
+    }
+    // Tub edge bottom-right with bubbles.
+    final tx = w * 0.58, ty = h * 0.70, tw = w * 0.46, th = h * 0.13;
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(tx, ty, tw, th), const Radius.circular(26)),
+        _p(Colors.white));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(tx, ty, tw, th), const Radius.circular(26)),
+        _stroke(Colors.black, 2, 0.10));
+    canvas.drawOval(
+        Rect.fromLTWH(tx + 12, ty + 6, tw - 24, th * 0.42),
+        _p(const Color(0xFFBDEBF7)));
+    for (var i = 0; i < 9; i++) {
+      final bx = tx + 26 + rnd.nextDouble() * (tw - 52);
+      final by = ty + 8 + rnd.nextDouble() * th * 0.3;
+      canvas.drawCircle(Offset(bx, by), 5 + rnd.nextDouble() * 7,
+          _p(Colors.white, 0.9));
+    }
+    for (final lx in [tx + 26, tx + tw - 40]) {
+      canvas.drawRect(
+          Rect.fromLTWH(lx, ty + th, 12, h * 0.03), _p(const Color(0xFF90A4AE)));
+    }
+  }
+
+  void _bed(Canvas canvas, double w, double h) {
+    final blanketCols = [
+      const Color(0xFF7FB3E8),
+      const Color(0xFFF3E5F5),
+      const Color(0xFF5E35B1)
+    ];
+    final blanket = blanketCols[bed.clamp(0, 2)];
+    final x = w * 0.52, y = h * 0.56, bw = w * 0.52, bh = h * 0.24;
+    // Headboard.
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x + bw * 0.72, y - h * 0.13, bw * 0.26, bh + h * 0.13),
+            const Radius.circular(18)),
+        _p(const Color(0xFF8D6E63)));
+    // Mattress + blanket with fold.
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, y, bw, bh * 0.62), const Radius.circular(16)),
+        _p(Colors.white));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x, y + bh * 0.22, bw * 0.78,
+            bh * 0.62), const Radius.circular(16)),
+        _p(blanket));
+    canvas.drawRect(Rect.fromLTWH(x, y + bh * 0.22, bw * 0.78, 7),
+        _p(Colors.white, 0.45));
+    if (bed == 2) {
+      // Rocket-bed stars.
+      final rnd = math.Random(5);
+      for (var i = 0; i < 10; i++) {
+        canvas.drawCircle(
+            Offset(x + 16 + rnd.nextDouble() * bw * 0.7,
+                y + bh * 0.32 + rnd.nextDouble() * bh * 0.42),
+            3,
+            _p(const Color(0xFFFFE082)));
+      }
+    }
+    // Pillow.
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x + bw * 0.66, y - bh * 0.10,
+            bw * 0.3, bh * 0.34), const Radius.circular(14)),
+        _p(const Color(0xFFFFF8E7)));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x + bw * 0.66, y - bh * 0.10,
+            bw * 0.3, bh * 0.34), const Radius.circular(14)),
+        _stroke(Colors.black, 1.6, 0.08));
+    // Base + legs.
+    canvas.drawRect(Rect.fromLTWH(x + 4, y + bh * 0.8, bw - 8, bh * 0.18),
+        _p(const Color(0xFFA1887F)));
+    for (final lx in [x + 14, x + bw - 26]) {
+      canvas.drawRect(
+          Rect.fromLTWH(lx, y + bh * 0.97, 10, h * 0.028),
+          _p(const Color(0xFF6D4C41)));
+    }
+  }
+
+  void _nightstand(Canvas canvas, double w, double h) {
+    final x = w * 0.045, y = h * 0.66, nw = w * 0.20, nh = h * 0.14;
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, y, nw, nh), const Radius.circular(8)),
+        _p(const Color(0xFFA1887F)));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x + 10, y + 12, nw - 20, nh * 0.38),
+            const Radius.circular(6)),
+        _stroke(Colors.black, 2, 0.15));
+    canvas.drawCircle(Offset(x + nw / 2, y + 12 + nh * 0.19), 4.5,
+        _p(const Color(0xFF5D4037)));
+    // Lamp (variant colour) with glow when on.
+    final lampCols = [
+      const Color(0xFFFFB74D),
+      const Color(0xFFB39DDB),
+      const Color(0xFFFFE082)
+    ];
+    final cx = x + nw / 2;
+    if (lampOn) {
+      canvas.drawCircle(Offset(cx, y - h * 0.055), h * 0.075,
+          _p(const Color(0xFFFFE9A8), 0.32));
+    }
+    canvas.drawLine(Offset(cx, y), Offset(cx, y - h * 0.045),
+        _stroke(const Color(0xFF5D4037), 5));
+    final shade = Path()
+      ..moveTo(cx - 30, y - h * 0.038)
+      ..lineTo(cx - 16, y - h * 0.095)
+      ..lineTo(cx + 16, y - h * 0.095)
+      ..lineTo(cx + 30, y - h * 0.038)
+      ..close();
+    canvas.drawPath(
+        shade, _p(lampOn ? lampCols[lamp.clamp(0, 2)] : const Color(0xFF78909C)));
+    canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(cx, y + 2), width: 44, height: 10),
+        _p(const Color(0xFF5D4037)));
+  }
+
+  void _wardrobe(Canvas canvas, double w, double h) {
+    // Clothing rack with hanging shirts.
+    final y = h * 0.20;
+    canvas.drawLine(Offset(w * 0.08, y), Offset(w * 0.92, y),
+        _stroke(const Color(0xFF8D6E63), 7));
+    for (final lx in [w * 0.08, w * 0.92]) {
+      canvas.drawLine(Offset(lx, y), Offset(lx, h * 0.78),
+          _stroke(const Color(0xFF8D6E63), 7));
+      canvas.drawLine(Offset(lx - 22, h * 0.78), Offset(lx + 22, h * 0.78),
+          _stroke(const Color(0xFF8D6E63), 7));
+    }
+    final cols = [
+      const Color(0xFFEF5350),
+      const Color(0xFF42A5F5),
+      const Color(0xFF66BB6A),
+      const Color(0xFFFFCA28),
+      const Color(0xFFAB47BC),
+      const Color(0xFFFF8A65),
+    ];
+    for (var i = 0; i < cols.length; i++) {
+      final cx = w * (0.17 + i * 0.132);
+      final sway = math.sin(t * 1.6 + i) * 3;
+      canvas.drawLine(Offset(cx, y), Offset(cx + sway, y + 16),
+          _stroke(const Color(0xFF607D8B), 3));
+      final shirt = Path()
+        ..moveTo(cx + sway - 30, y + 30)
+        ..lineTo(cx + sway - 13, y + 15)
+        ..quadraticBezierTo(
+            cx + sway, y + 24, cx + sway + 13, y + 15)
+        ..lineTo(cx + sway + 30, y + 30)
+        ..lineTo(cx + sway + 20, y + 44)
+        ..lineTo(cx + sway + 20, y + h * 0.17)
+        ..lineTo(cx + sway - 20, y + h * 0.17)
+        ..lineTo(cx + sway - 20, y + 44)
+        ..close();
+      canvas.drawPath(shirt, _p(cols[i], 0.95));
+      canvas.drawRect(
+          Rect.fromLTWH(cx + sway - 20, y + h * 0.17 - 9, 40, 7),
+          _p(Colors.white, 0.4));
+    }
+  }
+
+  void _shelf(Canvas canvas, double w, double h) {
+    for (var s = 0; s < 2; s++) {
+      final y = h * (0.38 + s * 0.17);
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(
+              Rect.fromLTWH(w * 0.14, y, w * 0.72, 10),
+              const Radius.circular(4)),
+          _p(const Color(0xFF8D6E63)));
+      final rnd = math.Random(20 + s);
+      var x = w * 0.18;
+      while (x < w * 0.78) {
+        final bw = 14 + rnd.nextDouble() * 16;
+        final bh = 34 + rnd.nextDouble() * 30;
+        final cols = [
+          const Color(0xFFEF5350),
+          const Color(0xFF42A5F5),
+          const Color(0xFF66BB6A),
+          const Color(0xFFFFCA28),
+          const Color(0xFFAB47BC),
+        ];
+        canvas.drawRRect(
+            RRect.fromRectAndRadius(
+                Rect.fromLTWH(x, y - bh, bw, bh), const Radius.circular(3)),
+            _p(cols[rnd.nextInt(cols.length)], 0.92));
+        x += bw + 7;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------- outdoor
+  void _outdoor(Canvas canvas, double w, double h) {
+    final horizon = h * 0.62;
+    final sky = Rect.fromLTWH(0, 0, w, horizon);
+    canvas.drawRect(
+        sky,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF6EC6FF), Color(0xFFD8F4FF)],
+          ).createShader(sky));
+    // Sun with glow.
+    final sun = Offset(w * 0.84, h * 0.14);
+    canvas.drawCircle(sun, w * 0.11, _p(const Color(0xFFFFE082), 0.45));
+    canvas.drawCircle(sun, w * 0.07, _p(const Color(0xFFFFD54F)));
+    // Drifting clouds.
+    for (var i = 0; i < 3; i++) {
+      final cx = ((w * (0.18 + i * 0.34) + t * (6 + i * 3)) % (w * 1.3)) -
+          w * 0.15;
+      _cloud(canvas, cx, h * (0.10 + i * 0.07), w * 0.075, 0.92);
+    }
+    // Distant hills.
+    final hill = Path()
+      ..moveTo(0, horizon)
+      ..quadraticBezierTo(w * 0.25, horizon - h * 0.13, w * 0.52, horizon)
+      ..quadraticBezierTo(w * 0.78, horizon - h * 0.10, w, horizon)
+      ..close();
+    canvas.drawPath(hill, _p(const Color(0xFF9BD49B)));
+    // Fence pickets.
+    final fenceY = horizon - h * 0.015;
+    for (var x = 4.0; x < w; x += 34) {
+      final picket = Path()
+        ..moveTo(x, fenceY + h * 0.075)
+        ..lineTo(x, fenceY + 8)
+        ..lineTo(x + 11, fenceY)
+        ..lineTo(x + 22, fenceY + 8)
+        ..lineTo(x + 22, fenceY + h * 0.075)
+        ..close();
+      canvas.drawPath(picket, _p(const Color(0xFFF3E5CF)));
+      canvas.drawPath(picket, _stroke(Colors.black, 1.2, 0.08));
+    }
+    canvas.drawRect(Rect.fromLTWH(0, fenceY + h * 0.028, w, 6),
+        _p(const Color(0xFFE8D5B5)));
+    // Grass.
+    final grass = Rect.fromLTWH(0, horizon + h * 0.055, w, h);
+    canvas.drawRect(
+        grass,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF7CCB6B), Color(0xFF4E9E47)],
+          ).createShader(grass));
+    // Path to the cat.
+    final path = Path()
+      ..moveTo(w * 0.40, h)
+      ..quadraticBezierTo(w * 0.47, h * 0.82, w * 0.485, horizon + h * 0.06)
+      ..lineTo(w * 0.545, horizon + h * 0.06)
+      ..quadraticBezierTo(w * 0.58, h * 0.82, w * 0.66, h)
+      ..close();
+    canvas.drawPath(path, _p(const Color(0xFFEAD9AE), 0.9));
+    // Grass blades + flowers (deterministic).
+    final rnd = math.Random(42);
+    final blade = _stroke(const Color(0xFF3E8E3A), 2.2, 0.8);
+    for (var i = 0; i < 110; i++) {
+      final gx = rnd.nextDouble() * w;
+      final gy = horizon + h * 0.07 + rnd.nextDouble() * h * 0.3;
+      final sway = math.sin(t * 2 + gx * 0.05) * 2.5;
+      canvas.drawLine(Offset(gx, gy), Offset(gx + sway, gy - 9 - rnd.nextDouble() * 8), blade);
+    }
+    final flowerCols = [
+      const Color(0xFFFF8FB2),
+      const Color(0xFFFFE066),
+      Colors.white,
+      const Color(0xFFC39BD3)
+    ];
+    for (var i = 0; i < 26; i++) {
+      final fx = rnd.nextDouble() * w;
+      final fy = horizon + h * 0.09 + rnd.nextDouble() * h * 0.27;
+      final col = flowerCols[i % flowerCols.length];
+      for (var pIdx = 0; pIdx < 5; pIdx++) {
+        final a = pIdx * math.pi * 2 / 5;
+        canvas.drawCircle(
+            Offset(fx + math.cos(a) * 4.5, fy + math.sin(a) * 4.5), 3.6,
+            _p(col));
+      }
+      canvas.drawCircle(Offset(fx, fy), 3, _p(const Color(0xFFFFB300)));
+    }
+    _tree(canvas, w * 0.13, horizon + h * 0.10, w * 0.30);
+    _catShadow(canvas, w, h);
+  }
+
+  void _tree(Canvas canvas, double cx, double groundY, double s) {
+    // Trunk with branch.
+    final trunk = Path()
+      ..moveTo(cx - s * 0.07, groundY)
+      ..quadraticBezierTo(cx - s * 0.03, groundY - s * 0.5, cx - s * 0.02,
+          groundY - s * 0.78)
+      ..lineTo(cx + s * 0.05, groundY - s * 0.78)
+      ..quadraticBezierTo(cx + s * 0.06, groundY - s * 0.45, cx + s * 0.09,
+          groundY)
+      ..close();
+    canvas.drawPath(trunk, _p(const Color(0xFF7A5230)));
+    canvas.drawLine(Offset(cx, groundY - s * 0.62),
+        Offset(cx + s * 0.3, groundY - s * 0.88),
+        _stroke(const Color(0xFF7A5230), s * 0.06));
+    // Layered canopy with light/shade.
+    final cy = groundY - s * 1.02;
+    final blobs = [
+      [0.0, 0.0, 0.46],
+      [-0.34, 0.14, 0.34],
+      [0.34, 0.12, 0.36],
+      [-0.16, -0.24, 0.34],
+      [0.2, -0.22, 0.32],
+    ];
+    for (final b in blobs) {
+      canvas.drawCircle(Offset(cx + b[0] * s, cy + b[1] * s), b[2] * s,
+          _p(const Color(0xFF4E9E47)));
+    }
+    for (final b in blobs) {
+      canvas.drawCircle(
+          Offset(cx + b[0] * s - b[2] * s * 0.25, cy + b[1] * s - b[2] * s * 0.3),
+          b[2] * s * 0.62,
+          _p(const Color(0xFF6FBF5E), 0.85));
+    }
+    // Apples.
+    final rnd = math.Random(9);
+    for (var i = 0; i < 7; i++) {
+      canvas.drawCircle(
+          Offset(cx + (rnd.nextDouble() - 0.5) * s * 0.85,
+              cy + (rnd.nextDouble() - 0.5) * s * 0.6),
+          5,
+          _p(const Color(0xFFE53935)));
+    }
+  }
+
+  @override
+  bool shouldRepaint(RoomPainter old) =>
+      old.room != room ||
+      old.wall != wall ||
+      old.floor != floor ||
+      old.lampOn != lampOn ||
+      old.bed != bed ||
+      old.lamp != lamp ||
+      old.plant != plant ||
+      old.catX != catX ||
+      old.t != t;
 }
