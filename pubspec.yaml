@@ -1,0 +1,27 @@
+name: talking_cat
+description: "Talking Cat - a cute talking pet cat game for kids. Talk, sing, dance, feed, bath and play with your original cat friend."
+publish_to: 'none'
+version: 1.0.0+10000
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  flame: ^1.18.0
+  record: ^5.1.2
+  just_audio: ^0.9.40
+  shared_preferences: ^2.3.2
+  http: ^1.2.2
+  path_provider: ^2.1.4
+  open_filex: ^4.5.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
