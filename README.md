@@ -1,28 +1,54 @@
 # 🐱 Talking Cat
 
 A cute, child-friendly **talking pet cat** game for Android. Meet **Mimi**,
-an original cat drawn entirely in code — talk to her and she repeats your
-words in a funny high-pitched cat voice!
+an original orange kitten drawn entirely in code — talk to her and she
+repeats your words in a funny high-pitched cat voice! Her little purple
+sidekick **Pip** joins in the fun from v1.1.0.
+
+Current version: **1.1.0** — see [CHANGELOG.md](CHANGELOG.md) for what
+changed in each release.
 
 ## Features
-- 🎤 **Talk back** — record your voice and hear it replayed as a cat,
-  with lip movement (recordings never leave the device)
-- 🖐️ **Touch reactions** — pet her head (purr), tickle her belly (laugh),
-  pull her tail (surprised), tap her paw (high five)
+
+### Talk & react
+- 🎤 **Talk back** — Mimi listens with on-device **voice activity
+  detection** and repeats what you say in a funny high-pitched cat
+  voice, with lip movement (recordings never leave the device)
+- 🖐️ **30+ touch reactions** — pet her head (purr), tickle her belly
+  (laugh), pull her tail (surprised), tap her paw (high five), and many
+  more: sneeze, burp, hiccup, cry, angry hiss, yawn, kiss, boing…
+- 🟣 **Pip the purple sidekick** — a second original character who
+  reacts, squeaks and plays along
 - 🎵 **5 original songs** with singing animation and floating notes
 - 💃 **6 dance styles** with original beats
-- 🍽️ **Kitchen** — drag milk, fish, cake and fruit to her mouth; chewing
-  animation
+
+### Rooms & care (5+ rooms)
+- 🍽️ **Kitchen** — drag milk, fish, cake and fruit to her mouth;
+  chewing animation, plus a **blender** to whizz up smoothies
 - 🛁 **Bathroom** — soap & foam, shower rinse, towel drying, tooth
-  brushing, toilet with flush
+  brushing, toilet with flush, big splashes and a squeaky rubber duck
 - 🌙 **Bedroom** — lights off, snoring, energy refills while she sleeps
-- 🎡 **Playground** — 3 mini games: Catch the Fish, Pop Balloons,
-  Ball Bounce (earn coins; animated Flame sparkle background)
-- 👗 **Dress-up & decoration** — hats, glasses, bows, scarves, wall
-  colours, rugs and plants, bought with coins
-- ❤️ **Needs bars** — hunger, cleanliness, energy, happiness; progress is
-  saved on the device
+- 🌳 **Garden** — play the **garden drums** (kick, snare, hat and tom
+  pads, all synthesized) and enjoy the outdoors
+- 🎡 **Playground** — mini games (below)
+- ❤️ **Needs bars** — hunger, cleanliness, energy, happiness; needs
+  **decay over time, including while the app is closed** (offline
+  decay), and progress is saved on the device
+- 📋 **Daily tasks** — small goals every day for extra coins
 - 🎁 **Daily reward** and **Settings** (sound, music, English/বাংলা)
+- 🎓 **Tutorial** — a friendly first-run walkthrough for new players
+
+### Play, dress up & decorate
+- 🎮 **5 mini games** with saved **high scores** — including Catch the
+  Fish, Pop Balloons and Ball Bounce (earn coins; animated Flame
+  sparkle background)
+- 👗 **Wardrobe with 20+ items** — hats, glasses, bows, scarves and
+  more, bought with coins
+- 🛋️ **Room decoration** — wall colours, rugs, plants and furniture
+- ⭐ **Levels** — earn XP, level up with a fanfare, and watch progress
+  on the **level ring** around Mimi's portrait
+
+### Always up to date
 - 🔄 **In-app update** — checks GitHub Releases on start and from
   Settings, shows the changelog, downloads the new APK with a progress
   bar and opens the Android installer
@@ -30,6 +56,28 @@ words in a funny high-pitched cat voice!
 All art is original vector drawing in code and all sounds/music are
 synthesized in code — see [CREDITS.md](CREDITS.md). No personal data is
 collected; the game works fully offline except for update checks.
+
+## Screenshots
+
+Screenshots are **taken in-app** — captured from the running game on a
+real device/emulator (not mock-ups), so they always show the actual
+art, UI and rooms. To refresh them:
+
+1. Install the latest release APK and play to the scene you want
+   (talk screen, kitchen/blender, garden drums, wardrobe, mini game…).
+2. Take a screenshot with the device's screenshot shortcut
+   (usually Power + Volume Down).
+3. Save the PNGs under `docs/screenshots/` (for example
+   `docs/screenshots/talk.png`, `docs/screenshots/kitchen.png`) and
+   link them from this section.
+
+| Talk & react | Kitchen & blender | Garden drums |
+|---|---|---|
+| _in-app screenshot_ | _in-app screenshot_ | _in-app screenshot_ |
+
+| Wardrobe (20+) | Mini games | Level ring & daily tasks |
+|---|---|---|
+| _in-app screenshot_ | _in-app screenshot_ | _in-app screenshot_ |
 
 ## Tech
 Flutter + Flame, Android, portrait, offline play.
@@ -43,7 +91,7 @@ only the Dart sources, so it stays small):
 
 ```bash
 flutter create --platforms=android --org com.tanvir --project-name talking_cat .
-python3 tool/patch_android.py   # permissions, FileProvider, signing, minSdk
+python3 tool/patch_android.py   # permissions, FileProvider, signing, minSdk, icons
 flutter pub get
 flutter build apk --release
 ```
@@ -53,14 +101,32 @@ flutter build apk --release
 (`${applicationId}.fileprovider`) for installing downloaded updates,
 portrait orientation, the "Talking Cat" label, minSdk 24, and release
 signing from the `KEYSTORE_PATH` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` /
-`KEY_PASSWORD` environment variables.
+`KEY_PASSWORD` environment variables. It is idempotent — safe to run
+again on an already-patched project.
+
+### App icons
+Launcher icons live in `assets/icon/` (original orange kitten face on a
+teal-to-green gradient) for every density: `ic_launcher_{density}.png`,
+`ic_launcher_round_{density}.png` and the transparent adaptive-icon
+`ic_launcher_foreground_{density}.png` (mdpi → xxxhdpi). They are drawn
+with Python/Pillow by `tool/generate_icons.py` (drawn at 4x, downscaled
+with LANCZOS):
+
+```bash
+python3 tool/generate_icons.py   # regenerates assets/icon/*.png
+```
+
+`tool/patch_android.py` copies them into
+`android/app/src/main/res/mipmap-{density}/` as `ic_launcher.png`,
+`ic_launcher_round.png` and `ic_launcher_foreground.png` whenever the
+files exist.
 
 ## Releasing
 Push a version tag (or run the workflow manually with a version):
 
 ```bash
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 GitHub Actions builds a signed APK (`versionName` from the tag,
@@ -68,7 +134,8 @@ GitHub Actions builds a signed APK (`versionName` from the tag,
 `TalkingCat-vX.Y.Z.apk` to a GitHub Release with generated notes.
 Signing uses one permanent keystore stored in GitHub Secrets
 (`KEYSTORE_HEX`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) so
-every update installs over the previous version.
+every update installs over the previous version. Add the release notes
+to [CHANGELOG.md](CHANGELOG.md) for each version.
 
 ## In-app update mechanism
 On start (silently) and from **Settings → Check for Update**, the app

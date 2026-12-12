@@ -1,7 +1,7 @@
 name: talking_cat
 description: "Talking Cat - a cute talking pet cat game for kids. Talk, sing, dance, feed, bath and play with your original cat friend."
 publish_to: 'none'
-version: 1.0.1+10001
+version: 1.1.0+10100
 
 environment:
   sdk: ^3.5.0
