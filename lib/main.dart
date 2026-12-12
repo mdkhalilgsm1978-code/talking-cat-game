@@ -16,7 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'cat.dart';
 import 'synth.dart';
 
-const String appVersion = '1.1.0';
+const String appVersion = '1.1.1';
 const String updateApiUrl =
     'https://api.github.com/repos/mdkhalilgsm1978-code/talking-cat-game/releases/latest';
 
