@@ -78,11 +78,11 @@ jobs:
       - name: Patch Android project (permissions, FileProvider, signing)
         run: python3 tool/patch_android.py
 
-      - name: Decode release keystore
+      - name: Decrypt release keystore
         env:
-          KEYSTORE_HEX: ${{ secrets.KEYSTORE_HEX }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          echo "$KEYSTORE_HEX" | xxd -r -p > "$RUNNER_TEMP/release.keystore"
+          openssl enc -d -aes-256-cbc -pbkdf2 -in tool/release.keystore.enc -out "$RUNNER_TEMP/release.keystore" -pass env:KEYSTORE_PASSWORD
           ls -l "$RUNNER_TEMP/release.keystore"
 
       - name: Install dependencies
